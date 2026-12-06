@@ -105,8 +105,10 @@ export interface BoardRow {
   listed_at: string | null;
   age_days: number | null;
   on_watchlist: boolean;
+  below_floor: boolean;
   implied_value_usd: number;
   decomposition: Decomposition;
+  driver: string;
   farm_steps: string[];
 }
 
@@ -132,7 +134,7 @@ export interface Radar {
   model_version: string;
   as_of: string;
   floor_usd: number;
-  counts: { protocols: number; pre_token: number; live: number; watchlist: number; board: number };
+  counts: { protocols: number; pre_token: number; live: number; watchlist: number; board: number; below_floor: number };
   model: typeof MODEL;
   market_median: number;
   sectors: SectorStat[];
@@ -394,7 +396,10 @@ const money = (v: number): string => {
   return `$${Math.round(v)}`;
 };
 
-/** Five concrete steps: what to do, what it costs, how long it takes. */
+/** The cost and the time a step takes, stated in front of it so a reader sees both at a glance. */
+const stamp = (cost: string, time: string, text: string): string => `[${cost} \u00b7 ${time}] ${text}`;
+
+/** Six concrete steps: what to do, what it costs, how long it takes. */
 export function farmPlan(p: SnapshotProtocol, parts: Decomposition, snapshot: Snapshot): string[] {
   const recipe = recipeFor(p.category);
   const chain = p.chains[0] ?? 'its main chain';
@@ -403,33 +408,46 @@ export function farmPlan(p: SnapshotProtocol, parts: Decomposition, snapshot: Sn
   const hold = parts.age_days !== null && parts.age_days > 730 ? 28 : 45;
   const steps: string[] = [];
 
-  steps.push(
-    `Open a wallet on ${chain} and keep ≥ ${money(size)} in dry powder there: ${recipe.action} on ${p.name} (${p.category ?? 'uncategorised'}, ${money(p.tvl_usd)} TVL, ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}). One transaction on ${chain} costs ${gasFor(chain)}.`
-  );
-  steps.push(
+  steps.push(stamp(gasFor(chain), '10 minutes',
+    `Open a wallet on ${chain} and keep at least ${money(size)} in dry powder there: ${recipe.action} on ${p.name} (${p.category ?? 'uncategorised'}, ${money(p.tvl_usd)} TVL, ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}).`
+  ));
+  steps.push(stamp(gasFor(chain), '5 minutes',
     `Route the money through ${recipe.vehicle}; one transaction is enough to register the address. Skip any allowance above the amount you deposit, and revoke it after the first successful claim.`
-  );
-  steps.push(
-    `Hold the position ${hold} days without moving it, so at least two weekly snapshots see the same address. Cost of holding: ${dearestGas(p.chains)} of gas for the claims (20 to 60 dollars in all on a high-fee chain) plus the ${recipe.risk} you accept by staying in.`
-  );
+  ));
+  steps.push(stamp(dearestGas(p.chains), `${hold} days`,
+    `Hold the position ${hold} days without moving it, so at least two weekly snapshots see the same address; what you accept by staying in is ${recipe.risk}.`
+  ));
   if (other !== null) {
-    steps.push(
-      `Repeat a smaller amount on ${other} — ${Math.round(size / 3)} dollars — because the record lists ${p.chains.length} chains and allocation rules usually score each chain separately. Cost ${gasFor(other)} per transaction, 15 minutes.`
-    );
+    steps.push(stamp(gasFor(other), '15 minutes',
+      `Repeat a smaller amount on ${other} — ${Math.round(size / 3)} dollars — because the record lists ${p.chains.length} chains and allocation rules usually score each chain separately.`
+    ));
   } else {
-    steps.push(
-      `Set a 15-minute weekly check: claim rewards, re-add them if the pool still pays, and write down the position value. A single chain protocol pays the address, not the strategy, so consistency beats size.`
-    );
+    steps.push(stamp('0 dollars', '15 minutes a week',
+      `Claim rewards, re-add them if the pool still pays, and write down the position value. A single-chain protocol pays the address, not the strategy, so consistency beats size.`
+    ));
   }
-  steps.push(
+  steps.push(stamp('0 dollars', '5 minutes',
     p.change_7d === null
       ? `No seven-day change is reported for ${p.name}, so treat the momentum term as zero and size the position as if it were flat; revisit after the next snapshot.`
       : `${p.name} moved ${p.change_7d >= 0 ? '+' : ''}${p.change_7d.toFixed(2)}% on TVL in seven days; if that keeps falling while incentives stop, exit — the plan is worth the fee only while TVL is stable.`
-  );
-  steps.push(
+  ));
+  steps.push(stamp('0 dollars', '10 minutes a month',
     `Keep a one-page log (dates, addresses, amounts, screenshots). A launch allocation usually needs the same address to have held through several snapshots, and a log is the only proof you can produce in the first hour.`
-  );
+  ));
   return steps;
+}
+
+/** The one figure that moves this row most, in words, so the board says why a protocol sits where it does. */
+function driverOf(p: SnapshotProtocol, parts: Decomposition, snapshot: Snapshot, floor: number): string {
+  const bits: string[] = [];
+  if (parts.sector_basis === 'sector') bits.push(`its sector prices at ${parts.sector_multiple.toFixed(2)}\u00d7 TVL`);
+  else bits.push(`its sector has too few live samples, so ${parts.sector_multiple.toFixed(2)}\u00d7 is a shrunk multiple`);
+  if (p.change_7d !== null && p.change_7d >= 10) bits.push(`${p.change_7d.toFixed(1)}% weekly growth`);
+  if (p.change_7d !== null && p.change_7d <= -10) bits.push(`${p.change_7d.toFixed(1)}% weekly decline`);
+  if (parts.age_days !== null && parts.age_days >= 730) bits.push(`${(parts.age_days / 365).toFixed(1)} years without a token`);
+  if (p.chains.length >= 4) bits.push(`${p.chains.length} chains`);
+  if (p.tvl_usd >= floor) bits.push('above the watchlist floor');
+  return bits.join(' \u00b7 ');
 }
 
 export function buildRadar(snapshot: Snapshot): Radar {
@@ -459,8 +477,10 @@ export function buildRadar(snapshot: Snapshot): Radar {
       listed_at: p.listed_at,
       age_days: decomposition.age_days,
       on_watchlist: watch.has(p.slug),
+      below_floor: p.tvl_usd < snapshot.floor_usd,
       implied_value_usd: implied,
       decomposition,
+      driver: driverOf(p, decomposition, snapshot, snapshot.floor_usd),
       farm_steps: farmPlan(p, decomposition, snapshot)
     } satisfies Omit<BoardRow, 'rank'>;
   });
@@ -490,7 +510,8 @@ export function buildRadar(snapshot: Snapshot): Radar {
       pre_token: pre.length,
       live: snapshot.protocols.length - pre.length,
       watchlist: snapshot.watchlist.length,
-      board: rows.length
+      board: rows.length,
+      below_floor: rows.filter((r) => r.below_floor).length
     },
     model: MODEL,
     market_median: marketMedian,
@@ -560,7 +581,9 @@ export function dataScript(radar: Radar): string {
       listed_at: r.listed_at,
       age_days: r.age_days,
       on_watchlist: r.on_watchlist,
+      below_floor: r.below_floor,
       implied_value_usd: r.implied_value_usd,
+      driver: r.driver,
       d: r.decomposition,
       steps: r.farm_steps
     })),
