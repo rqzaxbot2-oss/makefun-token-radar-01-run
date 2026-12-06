@@ -81,12 +81,12 @@
   (function formula() {
     var host = document.getElementById('formula');
     var lines = [
-      ['1', ['base = ', ['b', 'TVL'], ' \u00d7 ', ['b', 'sector multiple']]],
-      ['2', ['implied = base \u00d7 momentum \u00d7 seasoning \u00d7 breadth']],
-      ['3', ['momentum = 1 + 0.55 \u00d7 clamp(7d, \u221245%, +45%)']],
-      ['4', ['seasoning = 0.72 \u2192 1.00 over 3 years with no token']],
-      ['5', ['breadth = 1 + 0.05 per extra chain, to 1.15']],
-      ['6', ['sector multiple pulled toward the market median, never past 1/3 \u2026 3\u00d7 it']]
+      ['1', ['ln(mcap/TVL) = a + b\u00b7(ln TVL \u2212 mean) + c\u00b7(ln age \u2212 mean) + category offset']],
+      ['2', ['base = ', ['b', 'TVL'], ' \u00d7 ', ['b', 'exp(curve)']]],
+      ['3', ['implied = base \u00d7 momentum \u00d7 seasoning \u00d7 breadth']],
+      ['4', ['momentum = 1 + 0.55 \u00d7 clamp(7d, \u221245%, +45%)']],
+      ['5', ['seasoning = 0.72 \u2192 1.00 over 3 years with no token']],
+      ['6', ['breadth = 1 + 0.05 per extra chain, to 1.15']]
     ];
     for (var i = 0; i < lines.length; i++) {
       var li = el('li');
@@ -100,23 +100,22 @@
       li.appendChild(body);
       host.appendChild(li);
     }
-    document.getElementById('minSamples').textContent = String(MODEL.min_samples);
     var calibrated = 0, total = 0;
     for (var s = 0; s < DATA.sectors.length; s++) {
       total++;
       if (DATA.sectors[s].basis === 'sector') calibrated++;
     }
     document.getElementById('calibration').textContent =
-      calibrated + ' of ' + total + ' categories have at least ' + MODEL.min_samples +
-      ' live-token samples and use their own measured median; the rest shrink toward the market median of ' +
-      DATA.market_median.toFixed(3) + '.';
+      calibrated + ' of ' + total + ' categories carry at least ' + MODEL.min_samples + ' live-token samples; the rest have their ' +
+      'offset shrunk toward zero. The fit is Huber on ' + (DATA.curve ? DATA.curve.samples : 0) + ' protocols, and the page quotes ' +
+      'its held-out AUC, not its training error.';
   })();
 
   // ---------- sector table ----------
   (function sectors() {
     var table = document.getElementById('sectors');
     var head = el('tr', null, [
-      el('th', { text: 'Category' }), el('th', { class: 'n', text: 'n' }), el('th', { class: 'n', text: 'mcap/TVL' })
+      el('th', { text: 'Category' }), el('th', { class: 'n', text: 'n' }), el('th', { class: 'n', text: 'median' }), el('th', { class: 'n', text: 'offset' })
     ]);
     table.appendChild(el('thead', null, [head]));
     var body = el('tbody');
@@ -126,7 +125,8 @@
       body.appendChild(el('tr', null, [
         el('td', { class: 'cat', text: s.category }),
         el('td', { class: 'n muted', text: String(s.samples) }),
-        el('td', { class: 'n mult', text: s.multiple.toFixed(3) })
+        el('td', { class: 'n mult', text: s.multiple.toFixed(3) }),
+        el('td', { class: 'n', text: '\u00d7' + (s.offset === undefined ? '1.00' : s.offset.toFixed(2)) })
       ]));
     }
     table.appendChild(body);
@@ -153,6 +153,39 @@
         el('span', { class: 'kl', text: items[k][0] }),
         el('span', { class: 'kn', text: items[k][2] })
       ]));
+    }
+
+    var v = DATA.validation;
+    if (v) {
+      var ev = document.getElementById('evbody');
+      var big = el('div', { class: 'big' }, [
+        el('b', { text: v.auc.toFixed(2) }),
+        el('span', { text: 'held-out AUC on ' + v.n + ' live protocols' })
+      ]);
+      ev.appendChild(big);
+      var list = el('ul');
+      var rowsOut = [
+        ['median error of the curve', (v.curve_median_error_pct * 100).toFixed(1) + '%', 'flat median ' + (v.flat_median_error_pct * 100).toFixed(1) + '%'],
+        ['mean log error', v.curve_mae.toFixed(2), 'flat median ' + v.flat_mae.toFixed(2)],
+        ['variance explained', v.r2.toFixed(2), v.folds + '-fold, fitted per fold']
+      ];
+      for (var r2i = 0; r2i < rowsOut.length; r2i += 1) {
+        list.appendChild(el('li', null, [
+          el('em', { text: rowsOut[r2i][0] }),
+          el('b', { text: rowsOut[r2i][1] + ' ' }),
+          el('em', { text: rowsOut[r2i][2] })
+        ]));
+      }
+      var alts = DATA.validation_alternatives || [];
+      if (alts.length > 1) {
+        var names = ['TVL', 'TVL + age', 'TVL + age + chains'];
+        var parts = [];
+        for (var a = 0; a < alts.length; a += 1) {
+          parts.push(names[alts[a].features - 1] + ' ' + alts[a].auc.toFixed(3));
+        }
+        list.appendChild(el('li', null, [el('em', { text: 'columns tried' }), el('em', { text: parts.join(' · ') })]));
+      }
+      ev.appendChild(list);
     }
 
     var top = DATA.sectors.slice().sort(function (a, b) { return b.multiple - a.multiple; }).slice(0, 8);
@@ -368,7 +401,8 @@
     var decomp = el('div', { class: 'decomp' });
     var steps = [
       ['TVL', usd(r.tvl_usd)],
-      ['Sector multiple, ' + r.category + ' (' + r.d.sector_basis + ', n=' + r.d.sector_samples + ')', mult(r.d.sector_multiple) + '  \u2192  ' + usd(r.d.base_usd)],
+      ['Curve multiple at this TVL \u00d7 ' + r.category + ' offset (' + mult(r.d.sector_offset) + ')', mult(r.d.sector_multiple) + '  \u2192  ' + usd(r.d.base_usd)],
+      ['Flat sector median, as a cross-check (n=' + r.d.sector_samples + ')', mult(r.d.flat_multiple)],
       ['Momentum from the 7-day move', mult(r.d.momentum_multiplier)],
       ['Seasoning, ' + age(r.d.age_days) + ' without a token', mult(r.d.seasoning_multiplier)],
       ['Chain breadth, ' + r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), mult(r.d.breadth_multiplier)],
@@ -385,11 +419,12 @@
       var part = el('section', { class: 'part' }, [el('h3', { text: 'The sector it is priced against' })]);
       var copy;
       if (sector.basis === 'sector') {
-        copy = 'Live-token protocols in ' + sector.category + ' in this snapshot: their market cap per dollar of TVL, and the median of those ' + sector.samples + ' samples is this row\u2019s multiple.';
+        copy = 'The curve prices TVL and age on all ' + (DATA.curve ? DATA.curve.samples : 0) + ' live-token protocols; ' + sector.category +
+          ' then moves it by its own offset of \u00d7' + r.d.sector_offset.toFixed(2) + ', measured on ' + sector.samples + ' live peers (their median is \u00d7' + sector.multiple.toFixed(2) + ').';
       } else {
         copy = 'Only ' + sector.samples + ' live-token protocol' + (sector.samples === 1 ? '' : 's') + ' in ' + sector.category +
-          (sector.samples === 1 ? ' carries' : ' carry') + ' a market cap in this snapshot, which is too few to price a sector: the multiple is pulled toward the market median of ' +
-          DATA.market_median.toFixed(3) + ', and never past a third or three times it.';
+          (sector.samples === 1 ? ' carries' : ' carry') + ' a market cap in this snapshot, so its offset is shrunk toward zero (now \u00d7' +
+          r.d.sector_offset.toFixed(2) + '): one sample cannot set the price of a whole category.';
       }
       part.appendChild(el('p', { text: copy }));
       if (sector.peers.length >= 2) {

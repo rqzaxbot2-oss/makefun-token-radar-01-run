@@ -24,13 +24,13 @@
     <aside class="rail">
       <section class="card">
         <h2>How the value is made</h2>
-        <p class="lede">TVL times the sector's measured market-cap-to-TVL ratio, then momentum, seasoning and chain breadth. Every ratio below is measured in this snapshot from protocols whose token already trades.</p>
+        <p class="lede">A curve fitted to every protocol whose token already trades turns TVL and age into market cap per dollar of TVL; each category then tilts the curve by its own offset. Nothing on this board is a number typed in from outside the snapshot.</p>
         <ol class="formula" id="formula"></ol>
         <p class="note" id="calibration"></p>
       </section>
       <section class="card">
-        <h2>Sector multiples</h2>
-        <p class="lede">Median market cap per dollar of TVL, by category, from live-token protocols with at least <span id="minSamples"></span> samples.</p>
+        <h2>Category offsets</h2>
+        <p class="lede">Each category's flat median market cap per dollar of TVL, and the offset the curve gives it (shrunk by n/(n+4) so one sample cannot set a price).</p>
         <table class="mini" id="sectors"></table>
       </section>
       <section class="card quiet">
@@ -42,6 +42,10 @@
     <main id="board" tabindex="-1">
       <section class="hero" id="hero" aria-label="The radar in four figures and one chart">
         <div class="kpis" id="kpis"></div>
+        <figure class="evidence" id="evidence" aria-label="How the model holds up out of sample">
+          <figcaption>How the model holds up</figcaption>
+          <div id="evbody"></div>
+        </figure>
         <figure class="sectorbar">
           <figcaption>Sector multiples measured in this snapshot</figcaption>
           <div id="bars"></div>

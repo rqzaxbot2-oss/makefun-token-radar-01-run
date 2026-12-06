@@ -5,14 +5,13 @@
 // A protocol is pre-token when its record carries no token (no market cap, no CoinGecko id, no symbol);
 // the protocols whose token already trades are kept apart and shown as the market's own prices.
 //
-// Every constant below is either dimensionless or derived from the snapshot itself. The sector multiple
-// is not a hand-picked table: it is the median market-cap-to-TVL ratio of the protocols in the same
-// category whose token trades, measured in this snapshot, shrunk toward the whole-market median where a
-// category has too few samples to speak for itself.
+// Every constant below is either dimensionless or derived from the snapshot itself. The multiple is not a
+// hand-picked table and not even a flat per-category median: it is a curve fitted to the protocols whose token
+// already trades, and it is scored out of sample (see fit.ts and the validation block the page shows).
 //
-//   ratio(cat)  = median over live protocols in `cat` of mcap_usd / tvl_usd   (>= MIN_SAMPLES samples)
-//   mul(cat)    = (n * ratio(cat) + SHRINK * ratio(all)) / (n + SHRINK)        (0 < n < MIN_SAMPLES)
-//   base        = tvl_usd * mul(cat)
+//   ln(ratio)   = a + b * (ln tvl - mean ln tvl) + offset(cat)      Huber fit over the live protocols
+//   mul(tvl,cat)= exp(that line), pulled toward the market median and never past a third or three times it
+//   base        = tvl_usd * mul(tvl, cat)
 //   momentum    = 1 + MOMENTUM_WEIGHT * clamp(change_7d, -CAP, +CAP)/100      (1 when unreported)
 //   seasoning   = SEASONING_FLOOR + (1 - SEASONING_FLOOR) * min(age, SPEED_DATING)/SPEED_DATING
 //   breadth     = 1 + BREADTH_STEP * min(chains - 1, BREADTH_CAP)              (one chain is the base case)
@@ -21,6 +20,8 @@
 // Seasoning rewards a protocol that has run for years without a token: longer history is real, audited
 // volume, and a launch that the market can price. Breadth rewards TVL that lives on more than one chain.
 // Momentum is symmetric but capped, because a one-week move is a signal, not a valuation.
+
+import { crossValidate, fitCurve, predictRatio, type Fit, type Sample, type Validation } from './fit.ts';
 
 export interface SnapshotProtocol {
   slug: string;
@@ -43,7 +44,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-2 / sector-calibrated';
+export const MODEL_VERSION = 'radar-3 / size curve';
 
 export const MODEL = {
   min_samples: 4,
@@ -60,7 +61,12 @@ export const MODEL = {
   unknown_age_days: 400,
   breadth_step: 0.05,
   breadth_cap: 3,
-  live_tvl_floor: 5_000_000
+  live_tvl_floor: 5_000_000,
+  /** Huber's cut-off on the log residual, and the number of reweighting passes the fit runs. */
+  huber_delta: 0.6,
+  huber_iterations: 12,
+  /** Folds of the cross-validation the page reports. */
+  cv_folds: 5
 };
 
 export interface Ratio {
@@ -70,6 +76,8 @@ export interface Ratio {
   tvl_usd: number;
   mcap_usd: number;
   ratio: number;
+  listed_at: string | null;
+  chains: string[];
 }
 
 export interface SectorStat {
@@ -80,15 +88,21 @@ export interface SectorStat {
   basis: 'sector' | 'shrunk' | 'market';
   multiple_low: number;
   multiple_high: number;
+  /** The curve's tilt for this category, as a multiplier: exp(offset). */
+  offset: number;
   tvl_sum: number;
   members: Ratio[];
 }
 
 export interface Decomposition {
   base_usd: number;
+  /** The multiple the curve gives this protocol's TVL, after its category's offset. */
   sector_multiple: number;
   sector_multiple_low: number;
   sector_multiple_high: number;
+  /** The plain category median and offset factor, kept so the page can show both sides of the model. */
+  flat_multiple: number;
+  sector_offset: number;
   sector_basis: SectorStat['basis'];
   sector_samples: number;
   momentum_multiplier: number;
@@ -147,6 +161,9 @@ export interface Radar {
   counts: { protocols: number; pre_token: number; live: number; watchlist: number; board: number; below_floor: number };
   model: typeof MODEL;
   market_median: number;
+  curve: { features: number; coefficients: number[]; means: number[]; delta: number; iterations: number; samples: number };
+  validation: Validation;
+  validation_alternatives: Validation[];
   sectors: SectorStat[];
   rows: BoardRow[];
   live: LiveRow[];
@@ -253,7 +270,7 @@ export function ageInDays(listedAt: string | null, asOf: string): number | null 
 }
 
 /** Every live-token protocol's market cap per dollar of TVL, and the per-category medians. */
-export function measureSectors(snapshot: Snapshot): { market_median: number; sectors: Map<string, SectorStat> } {
+export function measureSectors(snapshot: Snapshot): { market_median: number; sectors: Map<string, SectorStat>; samples: Sample[] } {
   const samples: Ratio[] = [];
   for (const p of snapshot.protocols) {
     if (isPreToken(p)) continue;
@@ -266,7 +283,7 @@ export function measureSectors(snapshot: Snapshot): { market_median: number; sec
     if (!Number.isFinite(raw) || raw < MODEL.ratio_floor || raw > MODEL.ratio_ceiling) continue;
     // Winsorise: one $20B protocol carrying a $1B market cap must not drag a sector's median with it.
     const ratio = Math.min(raw, MODEL.sample_cap);
-    samples.push({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, ratio });
+    samples.push({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, ratio, listed_at: p.listed_at, chains: p.chains });
   }
   const marketMedian = samples.length > 0 ? median(samples.map((s) => s.ratio)) : 0.2;
   const byCategory = new Map<string, Ratio[]>();
@@ -310,12 +327,43 @@ export function measureSectors(snapshot: Snapshot): { market_median: number; sec
       multiple,
       multiple_low: multipleLow,
       multiple_high: multipleHigh,
+      offset: 1,
       basis,
       tvl_sum: members.reduce((a, m) => a + m.tvl_usd, 0),
       members: [...members].sort((a, b) => b.tvl_usd - a.tvl_usd)
     });
   }
-  return { market_median: marketMedian, sectors };
+  const fitSamples: Sample[] = samples.map((s) => ({
+    slug: s.slug,
+    name: s.name,
+    category: s.category,
+    tvl: s.tvl_usd,
+    ratio: s.ratio,
+    age_days: ageInDays(s.listed_at, snapshot.as_of),
+    chains: s.chains.length
+  }));
+  return { market_median: marketMedian, sectors, samples: fitSamples };
+}
+
+/**
+ * The fitted curve plus the out-of-sample numbers the page quotes. The kit of columns is chosen by the same
+ * cross-validation it is then reported on: one column (TVL), two (TVL and age), three (and chain breadth), and
+ * the one whose held-out AUC is highest wins, because the model's job is to rank, not to hit a level.
+ */
+export function fitValueCurve(samples: Sample[]): { fit: Fit; validation: Validation; alternatives: Validation[] } {
+  const alternatives: Validation[] = [];
+  let best: { fit: Fit; validation: Validation } | null = null;
+  for (let features = 1; features <= 3; features += 1) {
+    const options = { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features };
+    const validation = crossValidate(samples, MODEL.cv_folds, options);
+    alternatives.push(validation);
+    if (best === null || validation.auc > best.validation.auc + 1e-9) {
+      best = { fit: fitCurve(samples, options), validation };
+    }
+  }
+  return best === null
+    ? { fit: fitCurve(samples, { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features: 1 }), validation: alternatives[0]!, alternatives }
+    : { fit: best.fit, validation: best.validation, alternatives };
 }
 
 function sectorFor(category: string | null, marketMedian: number, sectors: Map<string, SectorStat>): SectorStat {
@@ -329,34 +377,44 @@ function sectorFor(category: string | null, marketMedian: number, sectors: Map<s
     multiple: marketMedian,
     multiple_low: marketMedian,
     multiple_high: marketMedian,
+    offset: 1,
     basis: 'market',
     tvl_sum: 0,
     members: []
   };
 }
 
-export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
+export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>, fit: Fit): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
   const sector = sectorFor(p.category, marketMedian, sectors);
-  const base = p.tvl_usd * sector.multiple;
+  const age = ageInDays(p.listed_at, snapshot.as_of);
+  // The curve prices size; the category offset tilts it; the sector median stays on the page as a cross-check.
+  const curved = predictRatio(fit, { tvl: p.tvl_usd, age_days: age, chains: p.chains.length, category: p.category });
+  const multiple = squash(clamp(curved, MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
+  const offset = Math.exp(fit.offsets.get(p.category ?? '(uncategorised)') ?? 0);
+  const base = p.tvl_usd * multiple;
   const growth = p.change_7d === null ? 0 : clamp(p.change_7d, -MODEL.momentum_cap, MODEL.momentum_cap);
   const momentum = 1 + (growth / 100) * MODEL.momentum_weight;
-  const age = ageInDays(p.listed_at, snapshot.as_of);
   const seasoningDays = age === null ? MODEL.unknown_age_days : age;
   const seasoning = MODEL.seasoning_floor + (1 - MODEL.seasoning_floor) * clamp(seasoningDays / MODEL.speed_dating_days, 0, 1);
   const breadth = 1 + MODEL.breadth_step * Math.min(Math.max(p.chains.length - 1, 0), MODEL.breadth_cap);
   const scale = momentum * seasoning * breadth;
   const implied = Math.max(1, Math.round(base * scale));
-  const impliedLow = Math.max(1, Math.round(p.tvl_usd * sector.multiple_low * scale));
-  const impliedHigh = Math.max(implied, Math.round(p.tvl_usd * sector.multiple_high * scale));
+  // The band is the category's own spread around the curve, so it widens where the sector disagrees with itself.
+  const lowMultiple = squash(clamp(curved * (sector.multiple > 0 ? sector.multiple_low / sector.multiple : 1), MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
+  const highMultiple = squash(clamp(curved * (sector.multiple > 0 ? sector.multiple_high / sector.multiple : 1), MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
+  const impliedLow = Math.max(1, Math.round(p.tvl_usd * Math.min(lowMultiple, multiple) * scale));
+  const impliedHigh = Math.max(implied, Math.round(p.tvl_usd * Math.max(highMultiple, multiple) * scale));
   return {
     implied,
     implied_low: impliedLow,
     implied_high: impliedHigh,
     parts: {
       base_usd: Math.round(base),
-      sector_multiple: sector.multiple,
-      sector_multiple_low: sector.multiple_low,
-      sector_multiple_high: sector.multiple_high,
+      sector_multiple: multiple,
+      sector_multiple_low: Math.min(lowMultiple, multiple),
+      sector_multiple_high: Math.max(highMultiple, multiple),
+      flat_multiple: sector.multiple,
+      sector_offset: offset,
       sector_basis: sector.basis,
       sector_samples: sector.samples,
       momentum_multiplier: momentum,
@@ -530,7 +588,8 @@ function driverOf(p: SnapshotProtocol, parts: Decomposition, snapshot: Snapshot,
 }
 
 export function buildRadar(snapshot: Snapshot): Radar {
-  const { market_median: marketMedian, sectors } = measureSectors(snapshot);
+  const { market_median: marketMedian, sectors, samples } = measureSectors(snapshot);
+  const { fit, validation, alternatives } = fitValueCurve(samples);
   const watch = new Set(snapshot.watchlist);
   const pre = snapshot.protocols.filter(isPreToken);
 
@@ -544,7 +603,7 @@ export function buildRadar(snapshot: Snapshot): Radar {
   setAside.sort((a, b) => b.tvl_usd - a.tvl_usd);
 
   const scored = rankable.map((p) => {
-    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors);
+    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors, fit);
     return {
       slug: p.slug,
       name: p.name,
@@ -600,7 +659,19 @@ export function buildRadar(snapshot: Snapshot): Radar {
     },
     model: MODEL,
     market_median: marketMedian,
-    sectors: [...sectors.values()].sort((a, b) => b.samples - a.samples || a.category.localeCompare(b.category)),
+    curve: {
+      features: fit.features,
+      coefficients: fit.beta,
+      means: fit.mean,
+      delta: fit.delta,
+      iterations: fit.iterations,
+      samples: samples.length
+    },
+    validation,
+    validation_alternatives: alternatives,
+    sectors: [...sectors.values()]
+      .map((s) => ({ ...s, offset: Math.exp(fit.offsets.get(s.category) ?? 0) }))
+      .sort((a, b) => b.samples - a.samples || a.category.localeCompare(b.category)),
     rows,
     live,
     set_aside: setAside,
@@ -646,6 +717,9 @@ export function dataScript(radar: Radar): string {
     counts: radar.counts,
     model: radar.model,
     market_median: radar.market_median,
+    curve: radar.curve,
+    validation: radar.validation,
+    validation_alternatives: radar.validation_alternatives,
     sectors: radar.sectors.map((s) => ({
       category: s.category,
       samples: s.samples,
@@ -653,6 +727,7 @@ export function dataScript(radar: Radar): string {
       multiple: s.multiple,
       multiple_low: s.multiple_low,
       multiple_high: s.multiple_high,
+      offset: s.offset,
       basis: s.basis,
       tvl_sum: s.tvl_sum,
       peers: s.members.slice(0, 6).map((m) => ({ slug: m.slug, name: m.name, tvl_usd: m.tvl_usd, mcap_usd: m.mcap_usd, ratio: Number(m.ratio.toFixed(3)) }))
