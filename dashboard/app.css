@@ -99,6 +99,17 @@ h1 { margin: 0; font-size: var(--t-5); line-height: 1; }
 
 /* ---- toolbar ---- */
 /* ---- hero ---- */
+.method { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1.1fr); gap: 12px; margin: 0 0 16px; }
+.method article { padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #0f1d29, #0b1520); }
+.method h3 { margin: 0 0 7px; font: 600 var(--t-1)/1.2 var(--font-mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent); }
+.method dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; font: 400 var(--t-1)/1.5 var(--font-mono); }
+.method dt { color: var(--dim); white-space: nowrap; }
+.method dd { margin: 0; color: var(--text); text-align: right; }
+.method p { margin: 7px 0 0; color: var(--dim); font-size: var(--t-1); line-height: 1.45; }
+.method .oddrow { display: grid; grid-template-columns: minmax(0, 1fr) 52px 46px; gap: 6px; font: 400 var(--t-1)/1.6 var(--font-mono); }
+.method .oddrow span:first-child { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.method .oddrow span:nth-child(2) { color: var(--dim); text-align: right; }
+.method .oddrow span:last-child { color: var(--watch); text-align: right; }
 .hero { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.96fr) minmax(0, 1.02fr); gap: 12px; margin-bottom: 16px; }
 .evidence { margin: 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #12222f, #0c1622); }
 .evidence figcaption { font: 600 var(--t-1)/1.2 var(--font-mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--dim); margin-bottom: 8px; }

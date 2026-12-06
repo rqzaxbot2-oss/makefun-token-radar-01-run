@@ -210,6 +210,66 @@
     }
   })();
 
+  // ---------- method: the numbers the model is, written out where a reader can check them ----------
+  (function method() {
+    var host = document.getElementById('method');
+    if (!DATA.curve) return;
+
+    function card(title, rows, note) {
+      var article = el('article');
+      article.appendChild(el('h3', { text: title }));
+      var dl = el('dl');
+      for (var i = 0; i < rows.length; i += 1) {
+        dl.appendChild(el('dt', { text: rows[i][0] }));
+        dl.appendChild(el('dd', { text: rows[i][1] }));
+      }
+      article.appendChild(dl);
+      if (note) article.appendChild(el('p', { text: note }));
+      return article;
+    }
+
+    var c = DATA.curve.coefficients;
+    var names = ['intercept a', 'TVL slope b', 'age slope c', 'chain slope d'];
+    var coefRows = [];
+    for (var k = 0; k < c.length; k += 1) coefRows.push([names[k], c[k].toFixed(3)]);
+    coefRows.push(['mean ln TVL', DATA.curve.means[0].toFixed(2)]);
+    coefRows.push(['Huber delta', DATA.curve.delta.toFixed(2)]);
+    coefRows.push(['reweights', String(DATA.curve.iterations)]);
+    coefRows.push(['live protocols fitted', String(DATA.curve.samples)]);
+    host.appendChild(card('The fit', coefRows,
+      'ln(mcap/TVL) = a + b\u00b7(ln TVL \u2212 mean) + c\u00b7(ln age \u2212 mean) + category offset, fitted by Huber IRLS so a record carrying a parent\u2019s market cap cannot bend the line.'));
+
+    var v = DATA.validation;
+    var b = DATA.bootstrap || { resamples: 0, top10_stability: 0, seed: 0 };
+    host.appendChild(card('The checks', [
+      ['folds', String(v.folds)],
+      ['held-out AUC', v.auc.toFixed(3)],
+      ['median error', (v.curve_median_error_pct * 100).toFixed(1) + '%'],
+      ['flat median error', (v.flat_median_error_pct * 100).toFixed(1) + '%'],
+      ['mean log error', v.curve_mae.toFixed(3)],
+      ['variance explained', v.r2.toFixed(3)],
+      ['top ten holds in', (b.top10_stability * 100).toFixed(1) + '%'],
+      ['refits', b.resamples + ' (seed ' + b.seed + ')']
+    ], 'Everything here is measured out of sample on the snapshot\u2019s own live protocols; the page quotes held-out error, never training error.'));
+
+    var odds = (DATA.odds || []).slice(0, 7);
+    var article = el('article');
+    article.appendChild(el('h3', { text: 'Launch odds' }));
+    article.appendChild(el('div', { class: 'oddrow' }, [
+      el('span', { text: 'category' }), el('span', { text: 'tracked' }), el('span', { text: 'odds' })
+    ]));
+    for (var o = 0; o < odds.length; o += 1) {
+      var row = odds[o];
+      article.appendChild(el('div', { class: 'oddrow' }, [
+        el('span', { text: row.category }),
+        el('span', { text: row.live + '/' + (row.live + row.pre) }),
+        el('span', { text: (row.odds * 100).toFixed(0) + '%' })
+      ]));
+    }
+    article.appendChild(el('p', { text: 'The share of a category\u2019s tracked protocols whose record carries a token, shrunk toward the whole-market rate of ' + (DATA.base_rate * 100).toFixed(1) + '% by n/(n+4). A base rate, not a promise about one protocol.' }));
+    host.appendChild(article);
+  })();
+
   // ---------- filters ----------
   (function filters() {
     var cats = {}, chains = {};
