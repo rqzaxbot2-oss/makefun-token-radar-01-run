@@ -78,6 +78,8 @@ export interface SectorStat {
   raw_median: number | null;
   multiple: number;
   basis: 'sector' | 'shrunk' | 'market';
+  multiple_low: number;
+  multiple_high: number;
   tvl_sum: number;
   members: Ratio[];
 }
@@ -85,6 +87,8 @@ export interface SectorStat {
 export interface Decomposition {
   base_usd: number;
   sector_multiple: number;
+  sector_multiple_low: number;
+  sector_multiple_high: number;
   sector_basis: SectorStat['basis'];
   sector_samples: number;
   momentum_multiplier: number;
@@ -107,8 +111,14 @@ export interface BoardRow {
   on_watchlist: boolean;
   below_floor: boolean;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
   decomposition: Decomposition;
   driver: string;
+  plan_gas_low_usd: number;
+  plan_gas_high_usd: number;
+  plan_gas_transactions: number;
+  plan_hold_days: number;
   farm_steps: string[];
 }
 
@@ -213,6 +223,16 @@ const median = (xs: number[]): number => {
   return s.length % 2 === 1 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
 };
 
+/** The value at quantile q (0..1) of a sample, linearly interpolated: the band the median sits inside. */
+const quantile = (xs: number[], q: number): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  if (s.length === 0) return 0;
+  const at = (s.length - 1) * clamp(q, 0, 1);
+  const lo = Math.floor(at);
+  const hi = Math.ceil(at);
+  return lo === hi ? s[lo]! : s[lo]! + (s[hi]! - s[lo]!) * (at - lo);
+};
+
 export function ageInDays(listedAt: string | null, asOf: string): number | null {
   if (listedAt === null) return null;
   const then = Date.parse(`${listedAt}T00:00:00Z`);
@@ -249,23 +269,36 @@ export function measureSectors(snapshot: Snapshot): { market_median: number; sec
   for (const [category, members] of byCategory) {
     const n = members.length;
     const rawMedian = median(members.map((m) => m.ratio));
+    const ratios = members.map((m) => m.ratio);
     let multiple: number;
+    let multipleLow: number;
+    let multipleHigh: number;
     let basis: SectorStat['basis'];
+    const shrink = (value: number): number => (n * value + MODEL.shrink_samples * marketMedian) / (n + MODEL.shrink_samples);
     if (n >= MODEL.min_samples) {
       multiple = rawMedian;
+      multipleLow = quantile(ratios, 0.25);
+      multipleHigh = quantile(ratios, 0.75);
       basis = 'sector';
     } else {
-      multiple = (n * rawMedian + MODEL.shrink_samples * marketMedian) / (n + MODEL.shrink_samples);
+      multiple = shrink(rawMedian);
+      multipleLow = shrink(quantile(ratios, 0.25));
+      multipleHigh = shrink(quantile(ratios, 0.75));
       basis = 'shrunk';
     }
     const lo = marketMedian * MODEL.multiple_floor_of_market;
     const hi = marketMedian * MODEL.multiple_ceiling_of_market;
     multiple = clamp(multiple, lo, hi);
+    multipleLow = clamp(multipleLow, lo, hi);
+    multipleHigh = clamp(multipleHigh, lo, hi);
+    if (multipleHigh < multipleLow) multipleHigh = multipleLow;
     sectors.set(category, {
       category,
       samples: n,
       raw_median: rawMedian,
       multiple,
+      multiple_low: multipleLow,
+      multiple_high: multipleHigh,
       basis,
       tvl_sum: members.reduce((a, m) => a + m.tvl_usd, 0),
       members: [...members].sort((a, b) => b.tvl_usd - a.tvl_usd)
@@ -283,13 +316,15 @@ function sectorFor(category: string | null, marketMedian: number, sectors: Map<s
     samples: 0,
     raw_median: null,
     multiple: marketMedian,
+    multiple_low: marketMedian,
+    multiple_high: marketMedian,
     basis: 'market',
     tvl_sum: 0,
     members: []
   };
 }
 
-export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>): { implied: number; parts: Decomposition } {
+export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
   const sector = sectorFor(p.category, marketMedian, sectors);
   const base = p.tvl_usd * sector.multiple;
   const growth = p.change_7d === null ? 0 : clamp(p.change_7d, -MODEL.momentum_cap, MODEL.momentum_cap);
@@ -298,12 +333,19 @@ export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian:
   const seasoningDays = age === null ? MODEL.unknown_age_days : age;
   const seasoning = MODEL.seasoning_floor + (1 - MODEL.seasoning_floor) * clamp(seasoningDays / MODEL.speed_dating_days, 0, 1);
   const breadth = 1 + MODEL.breadth_step * Math.min(Math.max(p.chains.length - 1, 0), MODEL.breadth_cap);
-  const implied = Math.max(1, Math.round(base * momentum * seasoning * breadth));
+  const scale = momentum * seasoning * breadth;
+  const implied = Math.max(1, Math.round(base * scale));
+  const impliedLow = Math.max(1, Math.round(p.tvl_usd * sector.multiple_low * scale));
+  const impliedHigh = Math.max(implied, Math.round(p.tvl_usd * sector.multiple_high * scale));
   return {
     implied,
+    implied_low: impliedLow,
+    implied_high: impliedHigh,
     parts: {
       base_usd: Math.round(base),
       sector_multiple: sector.multiple,
+      sector_multiple_low: sector.multiple_low,
+      sector_multiple_high: sector.multiple_high,
       sector_basis: sector.basis,
       sector_samples: sector.samples,
       momentum_multiplier: momentum,
@@ -326,6 +368,19 @@ const GAS = {
   evm: '4 to 15 dollars'
 };
 
+/** The same ladder as numbers, so a row can state what its whole plan costs in gas. */
+const GAS_NUMBERS = {
+  cheap: [0.05, 0.4],
+  mid: [0.5, 3],
+  evm: [4, 15]
+};
+
+const gasNumbersFor = (chain: string): number[] => {
+  if (chain === 'Ethereum') return GAS_NUMBERS.evm;
+  if (CHEAP_CHAINS.has(chain)) return GAS_NUMBERS.cheap;
+  return GAS_NUMBERS.mid;
+};
+
 /** What one transaction costs on a chain, stated as a range, from the chain's fee class. */
 const gasFor = (chain: string): string => {
   if (chain === 'Ethereum') return GAS.evm;
@@ -337,6 +392,19 @@ const gasFor = (chain: string): string => {
 const dearestGas = (chains: string[]): string => {
   if (chains.includes('Ethereum')) return GAS.evm;
   return chains.length > 0 ? gasFor(chains[0]!) : GAS.mid;
+};
+
+/** The gas a whole plan costs, as a low and a high in dollars: two transactions on each chain it names. */
+const planGas = (chains: string[]): [number, number] => {
+  const named = chains.length > 0 ? chains.slice(0, 3) : ['its main chain'];
+  let low = 0;
+  let high = 0;
+  for (const chain of named) {
+    const tier = gasNumbersFor(chain);
+    low += tier[0]! * 2;
+    high += tier[1]! * 2;
+  }
+  return [Math.round(low * 100) / 100, Math.round(high * 100) / 100];
 };
 
 interface Recipe {
@@ -465,7 +533,7 @@ export function buildRadar(snapshot: Snapshot): Radar {
   setAside.sort((a, b) => b.tvl_usd - a.tvl_usd);
 
   const scored = rankable.map((p) => {
-    const { implied, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors);
+    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors);
     return {
       slug: p.slug,
       name: p.name,
@@ -479,8 +547,14 @@ export function buildRadar(snapshot: Snapshot): Radar {
       on_watchlist: watch.has(p.slug),
       below_floor: p.tvl_usd < snapshot.floor_usd,
       implied_value_usd: implied,
+      implied_low_usd: implied_low,
+      implied_high_usd: implied_high,
       decomposition,
       driver: driverOf(p, decomposition, snapshot, snapshot.floor_usd),
+      plan_gas_low_usd: planGas(p.chains)[0],
+      plan_gas_high_usd: planGas(p.chains)[1],
+      plan_gas_transactions: Math.min(p.chains.length, 3) * 2,
+      plan_hold_days: decomposition.age_days !== null && decomposition.age_days > 730 ? 28 : 45,
       farm_steps: farmPlan(p, decomposition, snapshot)
     } satisfies Omit<BoardRow, 'rank'>;
   });
@@ -566,6 +640,8 @@ export function dataScript(radar: Radar): string {
       samples: s.samples,
       raw_median: s.raw_median,
       multiple: s.multiple,
+      multiple_low: s.multiple_low,
+      multiple_high: s.multiple_high,
       basis: s.basis,
       tvl_sum: s.tvl_sum,
       peers: s.members.slice(0, 6).map((m) => ({ slug: m.slug, name: m.name, tvl_usd: m.tvl_usd, mcap_usd: m.mcap_usd, ratio: Number(m.ratio.toFixed(3)) }))
@@ -583,7 +659,13 @@ export function dataScript(radar: Radar): string {
       on_watchlist: r.on_watchlist,
       below_floor: r.below_floor,
       implied_value_usd: r.implied_value_usd,
+      implied_low_usd: r.implied_low_usd,
+      implied_high_usd: r.implied_high_usd,
       driver: r.driver,
+      plan_gas_low_usd: r.plan_gas_low_usd,
+      plan_gas_high_usd: r.plan_gas_high_usd,
+      plan_gas_transactions: r.plan_gas_transactions,
+      plan_hold_days: r.plan_hold_days,
       d: r.decomposition,
       steps: r.farm_steps
     })),

@@ -211,6 +211,9 @@
 
       var valueCell = el('td', { class: 'num' });
       valueCell.appendChild(el('div', { class: 'value', text: usd(r.implied_value_usd) }));
+      if (r.implied_low_usd && r.implied_high_usd && r.implied_high_usd > r.implied_low_usd) {
+        valueCell.appendChild(el('div', { class: 'range', text: usd(r.implied_low_usd) + ' \u2013 ' + usd(r.implied_high_usd) }));
+      }
       var bar = el('div', { class: 'bar' });
       var fill = el('i');
       fill.style.width = Math.max(2, Math.round((r.implied_value_usd / maxImplied) * 100)) + '%';
@@ -329,6 +332,7 @@
       ['Momentum from the 7-day move', mult(r.d.momentum_multiplier)],
       ['Seasoning, ' + age(r.d.age_days) + ' without a token', mult(r.d.seasoning_multiplier)],
       ['Chain breadth, ' + r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), mult(r.d.breadth_multiplier)],
+      ['Range at the 25th\u201375th percentile multiple (' + r.d.sector_multiple_low.toFixed(3) + '\u2013' + r.d.sector_multiple_high.toFixed(3) + ')', full(r.implied_low_usd || r.implied_value_usd) + ' \u2013 ' + full(r.implied_high_usd || r.implied_value_usd)],
       ['Recomputed here / carried by board.json', full(check) + ' / ' + full(r.implied_value_usd) + (check === r.implied_value_usd ? '  \u2713' : '  \u2717')]
     ];
     for (var s = 0; s < steps.length; s++) {
@@ -385,6 +389,9 @@
 
     var plan = el('section', { class: 'part' }, [el('h3', { text: 'Farm plan' })]);
     plan.appendChild(el('p', { text: 'Six steps before a launch, each with the cost and the time it takes. Amounts scale with this protocol\u2019s TVL and gas is priced for the chains it is listed on.' }));
+    if (r.plan_gas_low_usd) {
+      plan.appendChild(el('p', { class: 'plantotal', text: 'Whole plan: ' + r.plan_gas_transactions + ' transactions, ' + (r.plan_hold_days || 45) + ' days of held capital, ' + usd(r.plan_gas_low_usd) + '\u2013' + usd(r.plan_gas_high_usd) + ' of gas at today\u2019s fees on ' + Math.min(r.chains.length, 3) + ' chain' + (Math.min(r.chains.length, 3) === 1 ? '' : 's') + '.' }));
+    }
     var table2 = el('div', { class: 'plan' });
     table2.appendChild(el('div', { class: 'planrow head' }, [
       el('span', { text: '#' }), el('span', { text: 'Cost' }), el('span', { text: 'Time' }), el('span', { text: 'What to do' })
