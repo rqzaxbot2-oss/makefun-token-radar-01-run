@@ -233,6 +233,17 @@ const quantile = (xs: number[], q: number): number => {
   return lo === hi ? s[lo]! : s[lo]! + (s[hi]! - s[lo]!) * (at - lo);
 };
 
+/**
+ * Pull a multiple toward the market median in log space, bounded asymptotically by a third and three times
+ * it. tanh is what makes the bound soft: one sample still moves a sector, but never onto a flat ceiling.
+ */
+const squash = (raw: number, marketMedian: number): number => {
+  if (!(raw > 0) || !(marketMedian > 0)) return marketMedian;
+  const k = Math.log(MODEL.multiple_ceiling_of_market);
+  const t = Math.log(raw / marketMedian);
+  return marketMedian * Math.exp(k * Math.tanh(t / k));
+};
+
 export function ageInDays(listedAt: string | null, asOf: string): number | null {
   if (listedAt === null) return null;
   const then = Date.parse(`${listedAt}T00:00:00Z`);
@@ -286,11 +297,11 @@ export function measureSectors(snapshot: Snapshot): { market_median: number; sec
       multipleHigh = shrink(quantile(ratios, 0.75));
       basis = 'shrunk';
     }
-    const lo = marketMedian * MODEL.multiple_floor_of_market;
-    const hi = marketMedian * MODEL.multiple_ceiling_of_market;
-    multiple = clamp(multiple, lo, hi);
-    multipleLow = clamp(multipleLow, lo, hi);
-    multipleHigh = clamp(multipleHigh, lo, hi);
+    // Squash toward the market median in log space rather than clamping: a hard clamp would flatten every
+    // rich sector onto the same ceiling and the board would stop telling them apart.
+    multiple = squash(multiple, marketMedian);
+    multipleLow = squash(multipleLow, marketMedian);
+    multipleHigh = squash(multipleHigh, marketMedian);
     if (multipleHigh < multipleLow) multipleHigh = multipleLow;
     sectors.set(category, {
       category,

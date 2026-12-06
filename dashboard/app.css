@@ -98,6 +98,22 @@ h1 { margin: 0; font-size: var(--t-5); line-height: 1; }
 .mini .muted { color: var(--dim); }
 
 /* ---- toolbar ---- */
+/* ---- hero ---- */
+.hero { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; margin-bottom: 16px; }
+.kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.kpi { display: flex; flex-direction: column; gap: 3px; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #101c2c, #0b1521); }
+.kpi .kv { font: 600 26px/1 var(--font-mono); color: var(--text); letter-spacing: -0.01em; }
+.kpi .kl { font: 600 var(--t-1)/1.2 var(--font-mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent); }
+.kpi .kn { color: var(--dim); font-size: var(--t-1); line-height: 1.4; }
+.sectorbar { margin: 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #101c2c, #0b1521); }
+.sectorbar figcaption { font: 600 var(--t-1)/1.2 var(--font-mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--dim); margin-bottom: 8px; }
+.barrow { display: grid; grid-template-columns: 118px minmax(0, 1fr) 44px; gap: 8px; align-items: center; padding: 2px 0; font: 400 var(--t-1)/1.5 var(--font-mono); }
+.barrow .bl { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.barrow .bt { height: 7px; border-radius: 4px; background: #16232f; overflow: hidden; }
+.barrow .bt i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--bar)); }
+.barrow .bv { text-align: right; color: var(--text); }
+
+/* ---- toolbar ---- */
 #board { min-width: 0; display: flex; flex-direction: column; }
 .toolbar { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; }
 .field { display: flex; flex-direction: column; gap: 5px; }

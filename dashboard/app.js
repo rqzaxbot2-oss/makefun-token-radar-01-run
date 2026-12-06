@@ -86,7 +86,7 @@
       ['3', ['momentum = 1 + 0.55 \u00d7 clamp(7d, \u221245%, +45%)']],
       ['4', ['seasoning = 0.72 \u2192 1.00 over 3 years with no token']],
       ['5', ['breadth = 1 + 0.05 per extra chain, to 1.15']],
-      ['6', ['sector multiple clamped to 1/3 \u2026 3\u00d7 the market median']]
+      ['6', ['sector multiple pulled toward the market median, never past 1/3 \u2026 3\u00d7 it']]
     ];
     for (var i = 0; i < lines.length; i++) {
       var li = el('li');
@@ -130,6 +130,46 @@
       ]));
     }
     table.appendChild(body);
+  })();
+
+  // ---------- hero: four figures and one chart ----------
+  (function hero() {
+    var covered = 0;
+    for (var i = 0; i < rows.length; i++) if (rows[i].on_watchlist) covered++;
+    var top10 = 0;
+    for (var j = 0; j < Math.min(10, rows.length); j++) top10 += rows[j].implied_value_usd;
+    var samples = 0;
+    for (var s = 0; s < DATA.sectors.length; s++) samples += DATA.sectors[s].samples;
+    var items = [
+      ['Pre-token protocols ranked', String(rows.length), DATA.counts.pre_token + ' records carry no token in the snapshot'],
+      ['Watchlist covered', covered + ' / ' + DATA.counts.watchlist, 'the floor is covered in full, never capped by it'],
+      ['Market cap per dollar of TVL', DATA.market_median.toFixed(3), 'median of ' + samples + ' live-token protocols, measured here'],
+      ['Implied value, top ten', usd(top10), 'the ten rows a reader should read first']
+    ];
+    var host = document.getElementById('kpis');
+    for (var k = 0; k < items.length; k++) {
+      host.appendChild(el('div', { class: 'kpi' }, [
+        el('span', { class: 'kv', text: items[k][1] }),
+        el('span', { class: 'kl', text: items[k][0] }),
+        el('span', { class: 'kn', text: items[k][2] })
+      ]));
+    }
+
+    var top = DATA.sectors.slice().sort(function (a, b) { return b.multiple - a.multiple; }).slice(0, 8);
+    var max = top.length ? top[0].multiple : 1;
+    var bars = document.getElementById('bars');
+    for (var b = 0; b < top.length; b++) {
+      var sec = top[b];
+      var row = el('div', { class: 'barrow' });
+      row.appendChild(el('span', { class: 'bl', text: sec.category }));
+      var track = el('span', { class: 'bt' });
+      var fill = el('i');
+      fill.style.width = Math.max(4, Math.round((sec.multiple / max) * 100)) + '%';
+      track.appendChild(fill);
+      row.appendChild(track);
+      row.appendChild(el('span', { class: 'bv', text: sec.multiple.toFixed(2) + '\u00d7' }));
+      bars.appendChild(row);
+    }
   })();
 
   // ---------- filters ----------
@@ -348,8 +388,8 @@
         copy = 'Live-token protocols in ' + sector.category + ' in this snapshot: their market cap per dollar of TVL, and the median of those ' + sector.samples + ' samples is this row\u2019s multiple.';
       } else {
         copy = 'Only ' + sector.samples + ' live-token protocol' + (sector.samples === 1 ? '' : 's') + ' in ' + sector.category +
-          (sector.samples === 1 ? ' carries' : ' carry') + ' a market cap in this snapshot, which is too few to price a sector: the multiple shrinks toward the market median of ' +
-          DATA.market_median.toFixed(3) + ' and is clamped to between a third and three times it.';
+          (sector.samples === 1 ? ' carries' : ' carry') + ' a market cap in this snapshot, which is too few to price a sector: the multiple is pulled toward the market median of ' +
+          DATA.market_median.toFixed(3) + ', and never past a third or three times it.';
       }
       part.appendChild(el('p', { text: copy }));
       if (sector.peers.length >= 2) {
