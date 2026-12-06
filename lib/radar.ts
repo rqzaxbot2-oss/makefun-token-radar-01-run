@@ -70,7 +70,10 @@ export const MODEL = {
   /** How hard a category's launch rate is pulled toward the whole-market rate, and what a token drop gives holders. */
   odds_shrink: 4,
   airdrop_share: 0.06,
-  deposit_usd: 1_000
+  deposit_usd: 1_000,
+  /** How many times the curve is refitted on resampled live protocols to put a band around each rank. */
+  bootstrap_resamples: 200,
+  bootstrap_seed: 20261206
 };
 
 export interface Ratio {
@@ -113,6 +116,8 @@ export interface Decomposition {
   launch_odds: number;
   expected_value_usd: number;
   pro_rata_usd: number;
+  /** Everything the curve does not touch, kept so a bootstrap can reprice a row without refitting it twice. */
+  scale_multiplier: number;
   momentum_multiplier: number;
   seasoning_multiplier: number;
   breadth_multiplier: number;
@@ -135,6 +140,9 @@ export interface BoardRow {
   implied_value_usd: number;
   implied_low_usd: number;
   implied_high_usd: number;
+  /** The band the row's place sits in when the curve is refitted on resampled live protocols. */
+  rank_p10: number;
+  rank_p90: number;
   launch_odds: number;
   expected_value_usd: number;
   pro_rata_usd: number;
@@ -216,6 +224,7 @@ export interface Radar {
   curve: { features: number; coefficients: number[]; means: number[]; delta: number; iterations: number; samples: number };
   validation: Validation;
   validation_alternatives: Validation[];
+  bootstrap: { resamples: number; seed: number; top10_stability: number };
   sectors: SectorStat[];
   rows: BoardRow[];
   live: LiveRow[];
@@ -418,6 +427,73 @@ export function fitValueCurve(samples: Sample[]): { fit: Fit; validation: Valida
     : { fit: best.fit, validation: best.validation, alternatives };
 }
 
+export interface RankBand {
+  p10: number;
+  median: number;
+  p90: number;
+}
+
+export interface Bootstrap {
+  resamples: number;
+  seed: number;
+  bands: Map<string, RankBand>;
+  /** How often the rows that make the board's top ten stay there when the fit is refitted on resamples. */
+  top10_stability: number;
+}
+
+/** A small, seeded generator: the bootstrap must give the same bands on every run of the program. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Refit the curve on resampled live protocols and re-rank the board each time, so the page can say how much
+ * a row's place depends on which live protocols happen to be in the snapshot. This measures the uncertainty of
+ * the fit, not of the world: it says nothing about a launch happening.
+ */
+export function bootstrapRanks(
+  samples: Sample[],
+  rows: { slug: string; tvl: number; age_days: number | null; chains: number; category: string | null; scale: number }[],
+  features: number,
+  marketMedian: number,
+  options: { delta: number; iterations: number },
+  resamples: number,
+  seed: number
+): Bootstrap {
+  const random = mulberry32(seed);
+  const ranks = new Map<string, number[]>();
+  for (const row of rows) ranks.set(row.slug, []);
+  const originalTop = new Set([...rows].slice(0, 10).map((r) => r.slug));
+  let topTenHits = 0;
+  for (let b = 0; b < resamples; b += 1) {
+    const drawn: Sample[] = new Array(samples.length);
+    for (let i = 0; i < samples.length; i += 1) drawn[i] = samples[Math.floor(random() * samples.length)]!;
+    const fit = fitCurve(drawn, { delta: options.delta, iterations: options.iterations, features });
+    const scored = rows.map((row) => {
+      const ratio = squash(clamp(predictRatio(fit, row), MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
+      return { slug: row.slug, implied: Math.max(1, Math.round(row.tvl * ratio * row.scale)), tvl: row.tvl };
+    });
+    scored.sort((x, y) => y.implied - x.implied || y.tvl - x.tvl || x.slug.localeCompare(y.slug));
+    for (let i = 0; i < scored.length; i += 1) {
+      ranks.get(scored[i]!.slug)!.push(i + 1);
+      if (i < 10 && originalTop.has(scored[i]!.slug)) topTenHits += 1;
+    }
+  }
+  const bands = new Map<string, RankBand>();
+  for (const [slug, list] of ranks) {
+    const sorted = [...list].sort((x, y) => x - y);
+    const at = (q: number): number => sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))))]!;
+    bands.set(slug, { p10: at(0.1), median: at(0.5), p90: at(0.9) });
+  }
+  return { resamples, seed, bands, top10_stability: originalTop.size === 0 ? 0 : topTenHits / (resamples * originalTop.size) };
+}
+
 function sectorFor(category: string | null, marketMedian: number, sectors: Map<string, SectorStat>): SectorStat {
   const key = category ?? '(uncategorised)';
   const found = sectors.get(key);
@@ -478,6 +554,7 @@ export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian:
       launch_odds: launchOdds,
       expected_value_usd: expected,
       pro_rata_usd: proRata,
+      scale_multiplier: scale,
       momentum_multiplier: momentum,
       seasoning_multiplier: seasoning,
       breadth_multiplier: breadth,
@@ -695,7 +772,20 @@ export function buildRadar(snapshot: Snapshot): Radar {
   });
 
   scored.sort((a, b) => b.implied_value_usd - a.implied_value_usd || b.tvl_usd - a.tvl_usd || a.slug.localeCompare(b.slug));
-  const rows: BoardRow[] = scored.map((row, i) => ({ ...row, rank: i + 1 }));
+  const ordered = scored.map((row, i) => ({ ...row, rank: i + 1 }));
+  const bootstrap = bootstrapRanks(
+    samples,
+    ordered.map((row) => ({ slug: row.slug, tvl: row.tvl_usd, age_days: row.age_days, chains: row.chains.length, category: row.category, scale: row.decomposition.scale_multiplier })),
+    fit.features,
+    marketMedian,
+    { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations },
+    MODEL.bootstrap_resamples,
+    MODEL.bootstrap_seed
+  );
+  const rows: BoardRow[] = ordered.map((row) => {
+    const band = bootstrap.bands.get(row.slug);
+    return { ...row, rank_p10: band ? band.p10 : row.rank, rank_p90: band ? band.p90 : row.rank };
+  });
 
   const live: LiveRow[] = snapshot.protocols
     .filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0)
@@ -736,6 +826,7 @@ export function buildRadar(snapshot: Snapshot): Radar {
     },
     validation,
     validation_alternatives: alternatives,
+    bootstrap: { resamples: bootstrap.resamples, seed: bootstrap.seed, top10_stability: bootstrap.top10_stability },
     sectors: [...sectors.values()]
       .map((s) => ({ ...s, offset: Math.exp(fit.offsets.get(s.category) ?? 0) }))
       .sort((a, b) => b.samples - a.samples || a.category.localeCompare(b.category)),
@@ -789,6 +880,7 @@ export function dataScript(radar: Radar): string {
     curve: radar.curve,
     validation: radar.validation,
     validation_alternatives: radar.validation_alternatives,
+    bootstrap: radar.bootstrap,
     sectors: radar.sectors.map((s) => ({
       category: s.category,
       samples: s.samples,
@@ -816,6 +908,8 @@ export function dataScript(radar: Radar): string {
       implied_value_usd: r.implied_value_usd,
       implied_low_usd: r.implied_low_usd,
       implied_high_usd: r.implied_high_usd,
+      rank_p10: r.rank_p10,
+      rank_p90: r.rank_p90,
       launch_odds: r.launch_odds,
       expected_value_usd: r.expected_value_usd,
       pro_rata_usd: r.pro_rata_usd,

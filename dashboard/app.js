@@ -171,6 +171,9 @@
         ['mean log error', v.curve_mae.toFixed(2), 'flat median ' + v.flat_mae.toFixed(2)],
         ['variance explained', v.r2.toFixed(2), v.folds + '-fold, fitted per fold']
       ];
+      if (DATA.bootstrap) {
+        rowsOut.push(['top ten holds in', (DATA.bootstrap.top10_stability * 100).toFixed(0) + '%', DATA.bootstrap.resamples + ' refits']);
+      }
       for (var r2i = 0; r2i < rowsOut.length; r2i += 1) {
         list.appendChild(el('li', null, [
           el('em', { text: rowsOut[r2i][0] }),
@@ -397,7 +400,8 @@
     }
     drawer.hidden = false;
 
-    document.getElementById('dRank').textContent = 'Rank ' + r.rank + ' of ' + rows.length + ' pre-token protocols';
+    document.getElementById('dRank').textContent = 'Rank ' + r.rank + ' of ' + rows.length + ' pre-token protocols' +
+      (r.rank_p10 && r.rank_p90 ? ' \u00b7 80% band ' + r.rank_p10 + '\u2013' + r.rank_p90 + ' when the curve is refitted' : '');
     document.getElementById('dName').textContent = r.name;
     var chips = document.getElementById('dChips');
     chips.textContent = '';
