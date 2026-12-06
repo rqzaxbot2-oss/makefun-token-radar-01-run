@@ -160,6 +160,7 @@ input[type="search"]:focus, select:focus { outline: 2px solid var(--accent); out
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--watch); flex: none; box-shadow: 0 0 8px rgba(240, 180, 41, 0.7); }
 .name .sub { color: var(--dim); font-size: var(--t-1); font-family: var(--font-mono); }
 .value { font-family: var(--font-mono); font-weight: 600; font-size: var(--t-3); }
+.value.sm { font-size: var(--t-2); color: var(--accent); }
 .range { margin-top: 2px; font-family: var(--font-mono); font-size: var(--t-1); color: var(--dim); }
 .plantotal { margin-top: 6px; padding: 7px 10px; border-radius: var(--r-1); background: #0c1a22; color: var(--text); font: 400 var(--t-1)/1.5 var(--font-mono); }
 .bar { height: 3px; margin-top: 5px; border-radius: 2px; background: var(--line); overflow: hidden; }

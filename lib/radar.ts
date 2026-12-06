@@ -66,7 +66,11 @@ export const MODEL = {
   huber_delta: 0.6,
   huber_iterations: 12,
   /** Folds of the cross-validation the page reports. */
-  cv_folds: 5
+  cv_folds: 5,
+  /** How hard a category's launch rate is pulled toward the whole-market rate, and what a token drop gives holders. */
+  odds_shrink: 4,
+  airdrop_share: 0.06,
+  deposit_usd: 1_000
 };
 
 export interface Ratio {
@@ -105,6 +109,10 @@ export interface Decomposition {
   sector_offset: number;
   sector_basis: SectorStat['basis'];
   sector_samples: number;
+  /** The launch base rate of the row's category, and what it does to the value. */
+  launch_odds: number;
+  expected_value_usd: number;
+  pro_rata_usd: number;
   momentum_multiplier: number;
   seasoning_multiplier: number;
   breadth_multiplier: number;
@@ -127,6 +135,9 @@ export interface BoardRow {
   implied_value_usd: number;
   implied_low_usd: number;
   implied_high_usd: number;
+  launch_odds: number;
+  expected_value_usd: number;
+  pro_rata_usd: number;
   decomposition: Decomposition;
   driver: string;
   plan_gas_low_usd: number;
@@ -154,6 +165,45 @@ export interface SetAsideRow {
   why: string;
 }
 
+/** How often a category's protocols end up with a token, measured on the snapshot's own records. */
+export interface Odds {
+  category: string;
+  live: number;
+  pre: number;
+  odds: number;
+}
+
+/**
+ * The launch odds of a category: of the protocols tracked in it, the share whose record carries a token,
+ * pulled toward the whole-market share by n/(n+shrink) so a category with three records is not a coin flip.
+ * A base rate, not a forecast about one protocol, and the page says so.
+ */
+export function measureOdds(snapshot: Snapshot): { base_rate: number; odds: Map<string, Odds> } {
+  const byCategory = new Map<string, { live: number; pre: number }>();
+  let live = 0;
+  let pre = 0;
+  for (const p of snapshot.protocols) {
+    const key = p.category ?? '(uncategorised)';
+    const entry = byCategory.get(key) ?? { live: 0, pre: 0 };
+    if (isPreToken(p)) {
+      entry.pre += 1;
+      pre += 1;
+    } else {
+      entry.live += 1;
+      live += 1;
+    }
+    byCategory.set(key, entry);
+  }
+  const baseRate = live + pre === 0 ? 0.5 : live / (live + pre);
+  const odds = new Map<string, Odds>();
+  for (const [category, entry] of byCategory) {
+    const n = entry.live + entry.pre;
+    const shrunk = (entry.live + MODEL.odds_shrink * baseRate) / (n + MODEL.odds_shrink);
+    odds.set(category, { category, live: entry.live, pre: entry.pre, odds: shrunk });
+  }
+  return { base_rate: baseRate, odds };
+}
+
 export interface Radar {
   model_version: string;
   as_of: string;
@@ -161,6 +211,8 @@ export interface Radar {
   counts: { protocols: number; pre_token: number; live: number; watchlist: number; board: number; below_floor: number };
   model: typeof MODEL;
   market_median: number;
+  base_rate: number;
+  odds: Odds[];
   curve: { features: number; coefficients: number[]; means: number[]; delta: number; iterations: number; samples: number };
   validation: Validation;
   validation_alternatives: Validation[];
@@ -384,8 +436,9 @@ function sectorFor(category: string | null, marketMedian: number, sectors: Map<s
   };
 }
 
-export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>, fit: Fit): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
+export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>, fit: Fit, odds: Map<string, Odds>, baseRate: number): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
   const sector = sectorFor(p.category, marketMedian, sectors);
+  const launchOdds = odds.get(p.category ?? '(uncategorised)')?.odds ?? baseRate;
   const age = ageInDays(p.listed_at, snapshot.as_of);
   // The curve prices size; the category offset tilts it; the sector median stays on the page as a cross-check.
   const curved = predictRatio(fit, { tvl: p.tvl_usd, age_days: age, chains: p.chains.length, category: p.category });
@@ -404,6 +457,11 @@ export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian:
   const highMultiple = squash(clamp(curved * (sector.multiple > 0 ? sector.multiple_high / sector.multiple : 1), MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
   const impliedLow = Math.max(1, Math.round(p.tvl_usd * Math.min(lowMultiple, multiple) * scale));
   const impliedHigh = Math.max(implied, Math.round(p.tvl_usd * Math.max(highMultiple, multiple) * scale));
+  // Value alone does not pay: a launch has to happen, and a drop has to reach the holder. Expected value is
+  // the implied value times the category's base rate, and the pro-rata figure is what $1,000 would collect if
+  // the launch put its share of that value into a drop split by TVL.
+  const expected = Math.round(implied * launchOdds);
+  const proRata = Math.round(((MODEL.deposit_usd / Math.max(p.tvl_usd, 1)) * implied * MODEL.airdrop_share) * 100) / 100;
   return {
     implied,
     implied_low: impliedLow,
@@ -417,6 +475,9 @@ export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian:
       sector_offset: offset,
       sector_basis: sector.basis,
       sector_samples: sector.samples,
+      launch_odds: launchOdds,
+      expected_value_usd: expected,
+      pro_rata_usd: proRata,
       momentum_multiplier: momentum,
       seasoning_multiplier: seasoning,
       breadth_multiplier: breadth,
@@ -590,6 +651,7 @@ function driverOf(p: SnapshotProtocol, parts: Decomposition, snapshot: Snapshot,
 export function buildRadar(snapshot: Snapshot): Radar {
   const { market_median: marketMedian, sectors, samples } = measureSectors(snapshot);
   const { fit, validation, alternatives } = fitValueCurve(samples);
+  const { base_rate: baseRate, odds } = measureOdds(snapshot);
   const watch = new Set(snapshot.watchlist);
   const pre = snapshot.protocols.filter(isPreToken);
 
@@ -603,7 +665,7 @@ export function buildRadar(snapshot: Snapshot): Radar {
   setAside.sort((a, b) => b.tvl_usd - a.tvl_usd);
 
   const scored = rankable.map((p) => {
-    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors, fit);
+    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors, fit, odds, baseRate);
     return {
       slug: p.slug,
       name: p.name,
@@ -619,6 +681,9 @@ export function buildRadar(snapshot: Snapshot): Radar {
       implied_value_usd: implied,
       implied_low_usd: implied_low,
       implied_high_usd: implied_high,
+      launch_odds: decomposition.launch_odds,
+      expected_value_usd: decomposition.expected_value_usd,
+      pro_rata_usd: decomposition.pro_rata_usd,
       decomposition,
       driver: driverOf(p, decomposition, snapshot, snapshot.floor_usd),
       plan_gas_low_usd: planGas(p.chains)[0],
@@ -659,6 +724,8 @@ export function buildRadar(snapshot: Snapshot): Radar {
     },
     model: MODEL,
     market_median: marketMedian,
+    base_rate: baseRate,
+    odds: [...odds.values()].sort((a, b) => b.live + b.pre - (a.live + a.pre)),
     curve: {
       features: fit.features,
       coefficients: fit.beta,
@@ -717,6 +784,8 @@ export function dataScript(radar: Radar): string {
     counts: radar.counts,
     model: radar.model,
     market_median: radar.market_median,
+    base_rate: radar.base_rate,
+    odds: radar.odds,
     curve: radar.curve,
     validation: radar.validation,
     validation_alternatives: radar.validation_alternatives,
@@ -747,6 +816,9 @@ export function dataScript(radar: Radar): string {
       implied_value_usd: r.implied_value_usd,
       implied_low_usd: r.implied_low_usd,
       implied_high_usd: r.implied_high_usd,
+      launch_odds: r.launch_odds,
+      expected_value_usd: r.expected_value_usd,
+      pro_rata_usd: r.pro_rata_usd,
       driver: r.driver,
       plan_gas_low_usd: r.plan_gas_low_usd,
       plan_gas_high_usd: r.plan_gas_high_usd,

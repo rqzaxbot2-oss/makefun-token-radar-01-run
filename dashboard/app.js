@@ -86,7 +86,8 @@
       ['3', ['implied = base \u00d7 momentum \u00d7 seasoning \u00d7 breadth']],
       ['4', ['momentum = 1 + 0.55 \u00d7 clamp(7d, \u221245%, +45%)']],
       ['5', ['seasoning = 0.72 \u2192 1.00 over 3 years with no token']],
-      ['6', ['breadth = 1 + 0.05 per extra chain, to 1.15']]
+      ['6', ['breadth = 1 + 0.05 per extra chain, to 1.15']],
+      ['7', ['expected = implied \u00d7 the share of that category\u2019s protocols that carry a token']]
     ];
     for (var i = 0; i < lines.length; i++) {
       var li = el('li');
@@ -137,14 +138,15 @@
     var covered = 0;
     for (var i = 0; i < rows.length; i++) if (rows[i].on_watchlist) covered++;
     var top10 = 0;
-    for (var j = 0; j < Math.min(10, rows.length); j++) top10 += rows[j].implied_value_usd;
+    var byExpected = rows.slice().sort(function (a, b) { return b.expected_value_usd - a.expected_value_usd; });
+    for (var j = 0; j < Math.min(10, byExpected.length); j++) top10 += byExpected[j].expected_value_usd;
     var samples = 0;
     for (var s = 0; s < DATA.sectors.length; s++) samples += DATA.sectors[s].samples;
     var items = [
       ['Pre-token protocols ranked', String(rows.length), DATA.counts.pre_token + ' records carry no token in the snapshot'],
       ['Watchlist covered', covered + ' / ' + DATA.counts.watchlist, 'the floor is covered in full, never capped by it'],
       ['Market cap per dollar of TVL', DATA.market_median.toFixed(3), 'median of ' + samples + ' live-token protocols, measured here'],
-      ['Implied value, top ten', usd(top10), 'the ten rows a reader should read first']
+      ['Expected value, top ten', usd(top10), 'implied value \u00d7 the category\u2019s launch rate']
     ];
     var host = document.getElementById('kpis');
     for (var k = 0; k < items.length; k++) {
@@ -254,6 +256,7 @@
     }
     var key = state.sort;
     out.sort(function (a, b) {
+      if (key === 'expected') return b.expected_value_usd - a.expected_value_usd || a.rank - b.rank;
       if (key === 'tvl') return b.tvl_usd - a.tvl_usd || a.rank - b.rank;
       if (key === 'change') return (b.change_7d === null ? -999 : b.change_7d) - (a.change_7d === null ? -999 : a.change_7d) || a.rank - b.rank;
       if (key === 'age') return (b.age_days === null ? -1 : b.age_days) - (a.age_days === null ? -1 : a.age_days) || a.rank - b.rank;
@@ -298,7 +301,10 @@
       var ch = r.change_7d;
       tr.appendChild(el('td', { class: 'num ' + (ch === null ? 'dim' : ch >= 0 ? 'pos' : 'neg'), text: pct(ch) }));
       tr.appendChild(el('td', { class: 'num', text: age(r.age_days) }));
-      tr.appendChild(el('td', { class: 'num dim', text: mult(r.d.sector_multiple) }));
+      var evCell = el('td', { class: 'num' });
+      evCell.appendChild(el('div', { class: 'value sm', text: usd(r.expected_value_usd || 0) }));
+      evCell.appendChild(el('div', { class: 'range', text: '\u00d7' + (r.launch_odds === undefined ? '\u2014' : (r.launch_odds * 100).toFixed(0) + '%') + ' odds' }));
+      tr.appendChild(evCell);
       tr.addEventListener('click', (function (slug) { return function () { open(slug); }; })(r.slug));
       frag.appendChild(tr);
     }
@@ -316,6 +322,18 @@
     var key = category === null ? '(uncategorised)' : category;
     for (var i = 0; i < DATA.sectors.length; i++) if (DATA.sectors[i].category === key) return DATA.sectors[i];
     return null;
+  }
+
+  /** How a category's launch rate was measured, in words, for the detail view. */
+  function oddsNote(category) {
+    var key = category === null ? '(uncategorised)' : category;
+    var list = DATA.odds || [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].category === key) {
+        return list[i].live + ' of ' + (list[i].live + list[i].pre) + ' tracked ' + key + ' protocols carry a token';
+      }
+    }
+    return 'the whole-market base rate of ' + (DATA.base_rate * 100).toFixed(0) + '%';
   }
 
   // A small log-log scatter of the category's live-token protocols: TVL across, market cap per dollar of
@@ -406,6 +424,9 @@
       ['Momentum from the 7-day move', mult(r.d.momentum_multiplier)],
       ['Seasoning, ' + age(r.d.age_days) + ' without a token', mult(r.d.seasoning_multiplier)],
       ['Chain breadth, ' + r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), mult(r.d.breadth_multiplier)],
+      ['Launch odds: ' + oddsNote(r.category), (r.launch_odds * 100).toFixed(0) + '%'],
+      ['Expected value = implied \u00d7 odds', usd(r.expected_value_usd)],
+      ['If $1,000 sat in it and the drop gave ' + (DATA.model.airdrop_share * 100).toFixed(0) + '% of that value pro-rata', '$' + r.pro_rata_usd],
       ['Range at the 25th\u201375th percentile multiple (' + r.d.sector_multiple_low.toFixed(3) + '\u2013' + r.d.sector_multiple_high.toFixed(3) + ')', full(r.implied_low_usd || r.implied_value_usd) + ' \u2013 ' + full(r.implied_high_usd || r.implied_value_usd)],
       ['Recomputed here / carried by board.json', full(check) + ' / ' + full(r.implied_value_usd) + (check === r.implied_value_usd ? '  \u2713' : '  \u2717')]
     ];
