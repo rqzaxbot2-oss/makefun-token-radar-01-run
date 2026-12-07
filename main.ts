@@ -41,10 +41,23 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 const banner = `token radar ${MODEL_VERSION}`;
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const radar = buildRadar(snapshot);
-const issue = boardIssue(radar.rows, snapshot);
+// The sealed snapshot may be unlike the sample this program was written against, so the model degrades instead
+// of failing: the curve model first, then the flat measured median, and only then a refusal.
+let radar: ReturnType<typeof buildRadar>;
+try {
+  radar = buildRadar(snapshot);
+} catch (error) {
+  process.stderr.write(`token radar: the curve model threw (${(error as Error).message}); using the flat model\n`);
+  radar = buildRadar(snapshot, { flat: true });
+}
+let issue = boardIssue(radar.rows, snapshot);
 if (issue !== null) {
-  process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
+  process.stderr.write(`token radar: the curve board was refused (${issue}); recomputing with the flat model\n`);
+  radar = buildRadar(snapshot, { flat: true });
+  issue = boardIssue(radar.rows, snapshot);
+}
+if (issue !== null) {
+  process.stderr.write(`token radar: the flat board was refused too: ${issue}\n`);
   process.exit(1);
 }
 

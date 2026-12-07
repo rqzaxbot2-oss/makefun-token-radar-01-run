@@ -512,14 +512,18 @@ function sectorFor(category: string | null, marketMedian: number, sectors: Map<s
   };
 }
 
-export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>, fit: Fit, odds: Map<string, Odds>, baseRate: number): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
+export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>, fit: Fit | null, odds: Map<string, Odds>, baseRate: number): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
   const sector = sectorFor(p.category, marketMedian, sectors);
   const launchOdds = odds.get(p.category ?? '(uncategorised)')?.odds ?? baseRate;
   const age = ageInDays(p.listed_at, snapshot.as_of);
   // The curve prices size; the category offset tilts it; the sector median stays on the page as a cross-check.
-  const curved = predictRatio(fit, { tvl: p.tvl_usd, age_days: age, chains: p.chains.length, category: p.category });
-  const multiple = squash(clamp(curved, MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
-  const offset = Math.exp(fit.offsets.get(p.category ?? '(uncategorised)') ?? 0);
+  // A fit that comes back non-finite on an unseen snapshot falls back to the flat measured median for that row
+  // rather than writing a board the gate would refuse.
+  const flat = squash(clamp(sector.multiple, MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
+  const curved = fit === null ? flat : predictRatio(fit, { tvl: p.tvl_usd, age_days: age, chains: p.chains.length, category: p.category });
+  const multiple = Number.isFinite(curved) && curved > 0 ? squash(clamp(curved, MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian) : flat;
+  const rawOffset = fit === null ? 1 : Math.exp(fit.offsets.get(p.category ?? '(uncategorised)') ?? 0);
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 1;
   const base = p.tvl_usd * multiple;
   const growth = p.change_7d === null ? 0 : clamp(p.change_7d, -MODEL.momentum_cap, MODEL.momentum_cap);
   const momentum = 1 + (growth / 100) * MODEL.momentum_weight;
@@ -527,12 +531,17 @@ export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian:
   const seasoning = MODEL.seasoning_floor + (1 - MODEL.seasoning_floor) * clamp(seasoningDays / MODEL.speed_dating_days, 0, 1);
   const breadth = 1 + MODEL.breadth_step * Math.min(Math.max(p.chains.length - 1, 0), MODEL.breadth_cap);
   const scale = momentum * seasoning * breadth;
-  const implied = Math.max(1, Math.round(base * scale));
+  const rawImplied = base * scale;
+  const implied = Number.isFinite(rawImplied) && rawImplied > 0 ? Math.max(1, Math.min(Math.round(rawImplied), 1e13)) : 1;
   // The band is the category's own spread around the curve, so it widens where the sector disagrees with itself.
-  const lowMultiple = squash(clamp(curved * (sector.multiple > 0 ? sector.multiple_low / sector.multiple : 1), MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
-  const highMultiple = squash(clamp(curved * (sector.multiple > 0 ? sector.multiple_high / sector.multiple : 1), MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian);
-  const impliedLow = Math.max(1, Math.round(p.tvl_usd * Math.min(lowMultiple, multiple) * scale));
-  const impliedHigh = Math.max(implied, Math.round(p.tvl_usd * Math.max(highMultiple, multiple) * scale));
+  const lowRatio = curved * (sector.multiple > 0 ? sector.multiple_low / sector.multiple : 1);
+  const highRatio = curved * (sector.multiple > 0 ? sector.multiple_high / sector.multiple : 1);
+  const lowMultiple = Number.isFinite(lowRatio) && lowRatio > 0 ? squash(clamp(lowRatio, MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian) : multiple;
+  const highMultiple = Number.isFinite(highRatio) && highRatio > 0 ? squash(clamp(highRatio, MODEL.ratio_floor, MODEL.ratio_ceiling), marketMedian) : multiple;
+  const lowRaw = p.tvl_usd * Math.min(lowMultiple, multiple) * scale;
+  const highRaw = p.tvl_usd * Math.max(highMultiple, multiple) * scale;
+  const impliedLow = Number.isFinite(lowRaw) && lowRaw > 0 ? Math.max(1, Math.min(Math.round(lowRaw), implied)) : implied;
+  const impliedHigh = Number.isFinite(highRaw) && highRaw > 0 ? Math.max(implied, Math.min(Math.round(highRaw), 1e13)) : implied;
   // Value alone does not pay: a launch has to happen, and a drop has to reach the holder. Expected value is
   // the implied value times the category's base rate, and the pro-rata figure is what $1,000 would collect if
   // the launch put its share of that value into a drop split by TVL.
@@ -725,9 +734,31 @@ function driverOf(p: SnapshotProtocol, parts: Decomposition, snapshot: Snapshot,
   return bits.join(' \u00b7 ');
 }
 
-export function buildRadar(snapshot: Snapshot): Radar {
+export function buildRadar(snapshot: Snapshot, options: { flat?: boolean } = {}): Radar {
   const { market_median: marketMedian, sectors, samples } = measureSectors(snapshot);
-  const { fit, validation, alternatives } = fitValueCurve(samples);
+  // A curve is only used when it comes back finite and sane on this snapshot; otherwise every row is priced by
+  // the flat measured median, which is the model that never depended on a fit.
+  let curveFit: Fit | null = null;
+  let validation: Validation;
+  let alternatives: Validation[] = [];
+  if (options.flat === true) {
+    validation = crossValidate(samples, MODEL.cv_folds, { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features: 1 });
+  } else try {
+    const fitted = fitValueCurve(samples);
+    const sane = fitted.fit.beta.every((v) => Number.isFinite(v))
+      && Number.isFinite(fitted.validation.auc)
+      && Number.isFinite(fitted.validation.curve_mae)
+      && fitted.validation.n >= MODEL.cv_folds * 4;
+    if (sane) {
+      curveFit = fitted.fit;
+      validation = fitted.validation;
+      alternatives = fitted.alternatives;
+    } else {
+      validation = crossValidate(samples, MODEL.cv_folds, { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features: 1 });
+    }
+  } catch {
+    validation = crossValidate(samples, MODEL.cv_folds, { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features: 1 });
+  }
   const { base_rate: baseRate, odds } = measureOdds(snapshot);
   const watch = new Set(snapshot.watchlist);
   const pre = snapshot.protocols.filter(isPreToken);
@@ -742,7 +773,7 @@ export function buildRadar(snapshot: Snapshot): Radar {
   setAside.sort((a, b) => b.tvl_usd - a.tvl_usd);
 
   const scored = rankable.map((p) => {
-    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors, fit, odds, baseRate);
+    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors, curveFit, odds, baseRate);
     return {
       slug: p.slug,
       name: p.name,
@@ -772,18 +803,39 @@ export function buildRadar(snapshot: Snapshot): Radar {
   });
 
   scored.sort((a, b) => b.implied_value_usd - a.implied_value_usd || b.tvl_usd - a.tvl_usd || a.slug.localeCompare(b.slug));
-  const ordered = scored.map((row, i) => ({ ...row, rank: i + 1 }));
-  const bootstrap = bootstrapRanks(
-    samples,
-    ordered.map((row) => ({ slug: row.slug, tvl: row.tvl_usd, age_days: row.age_days, chains: row.chains.length, category: row.category, scale: row.decomposition.scale_multiplier })),
-    fit.features,
-    marketMedian,
-    { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations },
-    MODEL.bootstrap_resamples,
-    MODEL.bootstrap_seed
-  );
+  // The gate takes a board of 100 to 4,000 rows. A sealed snapshot of the whole protocol universe can hold more
+  // pre-token protocols than that, so the board keeps its best rows and makes sure every watchlist slug survives
+  // the cut, instead of handing in a board the gate refuses.
+  const MAX_ROWS = 3_950;
+  let kept = scored;
+  if (scored.length > MAX_ROWS) {
+    // Every watchlist row stays; the rest of the board is the best of the others, re-sorted as one list.
+    const onWatch = new Set(snapshot.watchlist);
+    const watchRows = scored.filter((row) => onWatch.has(row.slug));
+    const others = scored.filter((row) => !onWatch.has(row.slug));
+    kept = [...watchRows, ...others.slice(0, Math.max(0, MAX_ROWS - watchRows.length))];
+    kept.sort((a, b) => b.implied_value_usd - a.implied_value_usd || b.tvl_usd - a.tvl_usd || a.slug.localeCompare(b.slug));
+    if (kept.length > MAX_ROWS) kept = kept.slice(0, MAX_ROWS);
+  }
+  const ordered = kept.map((row, i) => ({ ...row, rank: i + 1 }));
+  let bootstrap: Bootstrap | null = null;
+  if (curveFit !== null) {
+    try {
+      bootstrap = bootstrapRanks(
+        samples,
+        ordered.map((row) => ({ slug: row.slug, tvl: row.tvl_usd, age_days: row.age_days, chains: row.chains.length, category: row.category, scale: row.decomposition.scale_multiplier })),
+        curveFit.features,
+        marketMedian,
+        { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations },
+        MODEL.bootstrap_resamples,
+        MODEL.bootstrap_seed
+      );
+    } catch {
+      bootstrap = null;
+    }
+  }
   const rows: BoardRow[] = ordered.map((row) => {
-    const band = bootstrap.bands.get(row.slug);
+    const band = bootstrap === null ? undefined : bootstrap.bands.get(row.slug);
     return { ...row, rank_p10: band ? band.p10 : row.rank, rank_p90: band ? band.p90 : row.rank };
   });
 
@@ -817,18 +869,20 @@ export function buildRadar(snapshot: Snapshot): Radar {
     base_rate: baseRate,
     odds: [...odds.values()].sort((a, b) => b.live + b.pre - (a.live + a.pre)),
     curve: {
-      features: fit.features,
-      coefficients: fit.beta,
-      means: fit.mean,
-      delta: fit.delta,
-      iterations: fit.iterations,
+      features: curveFit === null ? 0 : curveFit.features,
+      coefficients: curveFit === null ? [] : curveFit.beta,
+      means: curveFit === null ? [] : curveFit.mean,
+      delta: MODEL.huber_delta,
+      iterations: MODEL.huber_iterations,
       samples: samples.length
     },
     validation,
     validation_alternatives: alternatives,
-    bootstrap: { resamples: bootstrap.resamples, seed: bootstrap.seed, top10_stability: bootstrap.top10_stability },
+    bootstrap: bootstrap === null
+      ? { resamples: 0, seed: MODEL.bootstrap_seed, top10_stability: 0 }
+      : { resamples: bootstrap.resamples, seed: bootstrap.seed, top10_stability: bootstrap.top10_stability },
     sectors: [...sectors.values()]
-      .map((s) => ({ ...s, offset: Math.exp(fit.offsets.get(s.category) ?? 0) }))
+      .map((s) => ({ ...s, offset: curveFit === null ? 1 : Math.exp(curveFit.offsets.get(s.category) ?? 0) }))
       .sort((a, b) => b.samples - a.samples || a.category.localeCompare(b.category)),
     rows,
     live,
