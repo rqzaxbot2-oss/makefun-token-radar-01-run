@@ -22,6 +22,7 @@
 // Momentum is symmetric but capped, because a one-week move is a signal, not a valuation.
 
 import { crossValidate, fitCurve, predictRatio, type Fit, type Sample, type Validation } from './fit.ts';
+import { fitOdds, predictOdds, validateOdds, type OddsFit, type OddsSample, type OddsValidation } from './odds.ts';
 
 export interface SnapshotProtocol {
   slug: string;
@@ -221,6 +222,7 @@ export interface Radar {
   market_median: number;
   base_rate: number;
   odds: Odds[];
+  odds_model: OddsValidation | null;
   curve: { features: number; coefficients: number[]; means: number[]; delta: number; iterations: number; samples: number };
   validation: Validation;
   validation_alternatives: Validation[];
@@ -512,9 +514,9 @@ function sectorFor(category: string | null, marketMedian: number, sectors: Map<s
   };
 }
 
-export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>, fit: Fit | null, odds: Map<string, Odds>, baseRate: number): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
+export function decompose(p: SnapshotProtocol, snapshot: Snapshot, marketMedian: number, sectors: Map<string, SectorStat>, fit: Fit | null, oddsFor: (protocol: SnapshotProtocol) => number): { implied: number; implied_low: number; implied_high: number; parts: Decomposition } {
   const sector = sectorFor(p.category, marketMedian, sectors);
-  const launchOdds = odds.get(p.category ?? '(uncategorised)')?.odds ?? baseRate;
+  const launchOdds = oddsFor(p);
   const age = ageInDays(p.listed_at, snapshot.as_of);
   // The curve prices size; the category offset tilts it; the sector median stays on the page as a cross-check.
   // A fit that comes back non-finite on an unseen snapshot falls back to the flat measured median for that row
@@ -763,6 +765,35 @@ export function buildRadar(snapshot: Snapshot, options: { flat?: boolean } = {})
     validation = crossValidate(samples, MODEL.cv_folds, { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features: 1 });
   }
   const { base_rate: baseRate, odds } = measureOdds(snapshot);
+  // The odds are a fitted model when it beats the plain category base rate out of sample, and the base rate
+  // otherwise; either way the page quotes which one it used and what its AUC was.
+  const oddsSamples: OddsSample[] = snapshot.protocols.map((p) => ({
+    slug: p.slug,
+    category: p.category,
+    tvl: p.tvl_usd,
+    age_days: ageInDays(p.listed_at, snapshot.as_of),
+    chains: p.chains.length,
+    has_token: !isPreToken(p)
+  }));
+  let oddsFit: OddsFit | null = null;
+  let oddsValidation: OddsValidation | null = null;
+  try {
+    const validation = validateOdds(oddsSamples, 5);
+    if (Number.isFinite(validation.auc) && validation.auc > validation.auc_base_rate + 0.02) {
+      oddsFit = fitOdds(oddsSamples, 1);
+      oddsValidation = validation;
+    }
+  } catch {
+    oddsFit = null;
+  }
+  const oddsFor = (p: SnapshotProtocol): number => {
+    const age = ageInDays(p.listed_at, snapshot.as_of);
+    if (oddsFit !== null) {
+      const p2 = predictOdds(oddsFit, { category: p.category, tvl: p.tvl_usd, age_days: age, chains: p.chains.length });
+      if (Number.isFinite(p2) && p2 > 0 && p2 < 1) return p2;
+    }
+    return odds.get(p.category ?? '(uncategorised)')?.odds ?? baseRate;
+  };
   const watch = new Set(snapshot.watchlist);
   const pre = snapshot.protocols.filter(isPreToken);
 
@@ -776,7 +807,7 @@ export function buildRadar(snapshot: Snapshot, options: { flat?: boolean } = {})
   setAside.sort((a, b) => b.tvl_usd - a.tvl_usd);
 
   const scored = rankable.map((p) => {
-    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors, curveFit, odds, baseRate);
+    const { implied, implied_low, implied_high, parts: decomposition } = decompose(p, snapshot, marketMedian, sectors, curveFit, oddsFor);
     return {
       slug: p.slug,
       name: p.name,
@@ -871,6 +902,7 @@ export function buildRadar(snapshot: Snapshot, options: { flat?: boolean } = {})
     market_median: marketMedian,
     base_rate: baseRate,
     odds: [...odds.values()].sort((a, b) => b.live + b.pre - (a.live + a.pre)),
+    odds_model: oddsValidation,
     curve: {
       features: curveFit === null ? 0 : curveFit.features,
       coefficients: curveFit === null ? [] : curveFit.beta,
@@ -934,6 +966,7 @@ export function dataScript(radar: Radar): string {
     market_median: radar.market_median,
     base_rate: radar.base_rate,
     odds: radar.odds,
+    odds_model: radar.odds_model,
     curve: radar.curve,
     validation: radar.validation,
     validation_alternatives: radar.validation_alternatives,

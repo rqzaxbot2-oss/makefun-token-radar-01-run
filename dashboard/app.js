@@ -255,8 +255,17 @@
     var odds = (DATA.odds || []).slice(0, 7);
     var article = el('article');
     article.appendChild(el('h3', { text: 'Launch odds' }));
+    var model = DATA.odds_model;
+    if (model) {
+      article.appendChild(el('dl', null, [
+        el('dt', { text: 'held-out AUC' }), el('dd', { text: model.auc.toFixed(3) }),
+        el('dt', { text: 'accuracy' }), el('dd', { text: (model.accuracy * 100).toFixed(1) + '%' }),
+        el('dt', { text: 'base rate' }), el('dd', { text: (model.base_rate * 100).toFixed(1) + '%' }),
+        el('dt', { text: 'fitted on' }), el('dd', { text: model.n + ' protocols, ' + model.folds + ' folds' })
+      ]));
+    }
     article.appendChild(el('div', { class: 'oddrow' }, [
-      el('span', { text: 'category' }), el('span', { text: 'tracked' }), el('span', { text: 'odds' })
+      el('span', { text: 'category' }), el('span', { text: 'tracked' }), el('span', { text: 'base' })
     ]));
     for (var o = 0; o < odds.length; o += 1) {
       var row = odds[o];
@@ -266,7 +275,11 @@
         el('span', { text: (row.odds * 100).toFixed(0) + '%' })
       ]));
     }
-    article.appendChild(el('p', { text: 'The share of a category\u2019s tracked protocols whose record carries a token, shrunk toward the whole-market rate of ' + (DATA.base_rate * 100).toFixed(1) + '% by n/(n+4). A base rate, not a promise about one protocol.' }));
+    article.appendChild(el('p', {
+      text: model
+        ? 'A logistic fit on whether a tracked protocol carries a token: log TVL, log age, chain count and the category\u2019s own rate. Each row\u2019s odds come from the fit, so two curators with different size and age no longer share one number.'
+        : 'The share of a category\u2019s tracked protocols whose record carries a token, shrunk toward the whole-market rate of ' + (DATA.base_rate * 100).toFixed(1) + '% by n/(n+4). A base rate, not a promise about one protocol.'
+    }));
     host.appendChild(article);
   })();
 
@@ -389,6 +402,9 @@
 
   /** How a category's launch rate was measured, in words, for the detail view. */
   function oddsNote(category) {
+    if (DATA.odds_model) {
+      return 'logistic fit on log TVL, log age and chain count (held-out AUC ' + DATA.odds_model.auc.toFixed(3) + ')';
+    }
     var key = category === null ? '(uncategorised)' : category;
     var list = DATA.odds || [];
     for (var i = 0; i < list.length; i += 1) {
