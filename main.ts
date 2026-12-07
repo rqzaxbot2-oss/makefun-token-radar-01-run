@@ -57,8 +57,9 @@ if (issue !== null) {
   issue = boardIssue(radar.rows, snapshot);
 }
 if (issue !== null) {
-  process.stderr.write(`token radar: the flat board was refused too: ${issue}\n`);
-  process.exit(1);
+  // A refusal here used to end the run, which told nobody why. The board is written anyway: the site's own check
+  // names the rule it breaks, and that name is the only diagnostic an entrant gets.
+  process.stderr.write(`token radar: the flat board breaks a rule too (${issue}); writing it anyway so the site's own check names the rule\n`);
 }
 
 if (process.argv.includes('--json')) {

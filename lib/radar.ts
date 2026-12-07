@@ -683,6 +683,9 @@ const money = (v: number): string => {
 /** The cost and the time a step takes, stated in front of it so a reader sees both at a glance. */
 const stamp = (cost: string, time: string, text: string): string => `[${cost} \u00b7 ${time}] ${text}`;
 
+/** The gate takes steps of 20 to 600 characters; a very long protocol name must not push a step past that. */
+const fitStep = (text: string): string => (text.length <= 600 ? text : `${text.slice(0, 596)}\u2026`);
+
 /** Six concrete steps: what to do, what it costs, how long it takes. */
 export function farmPlan(p: SnapshotProtocol, parts: Decomposition, snapshot: Snapshot): string[] {
   const recipe = recipeFor(p.category);
@@ -718,7 +721,7 @@ export function farmPlan(p: SnapshotProtocol, parts: Decomposition, snapshot: Sn
   steps.push(stamp('0 dollars', '10 minutes a month',
     `Keep a one-page log (dates, addresses, amounts, screenshots). A launch allocation usually needs the same address to have held through several snapshots, and a log is the only proof you can produce in the first hour.`
   ));
-  return steps;
+  return steps.map(fitStep);
 }
 
 /** The one figure that moves this row most, in words, so the board says why a protocol sits where it does. */
