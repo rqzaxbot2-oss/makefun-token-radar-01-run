@@ -2,7 +2,8 @@
 // label is "its record carries a token". The base rate is 55%, so a model is only worth using if it beats that
 // out of sample — which the five-fold AUC this file returns says plainly.
 //
-//   logit P(token) = b0 + b1·(ln tvl − mean) + b2·(ln age − mean) + b3·(chains − mean) + offset(category)
+//   logit P(token) = b0 + b1·(ln tvl − mean) + b2·(ln age − mean) + b3·(chains − mean)
+//                      + b4·((ln tvl)² − mean) + b5·(age unrecorded) + offset(category)
 //
 // Fitted by Newton's method with a small L2 penalty (so a category with two records cannot run away), and every
 // number the page quotes comes from a fold the model did not see.
@@ -30,33 +31,38 @@ export interface OddsValidation {
   auc: number;
   auc_base_rate: number;
   accuracy: number;
+  brier: number;
   base_rate: number;
 }
 
 const LN = Math.log;
 const AGE_UNKNOWN = 400;
 
-/** The four columns a protocol contributes; chains is scaled down so it sits on the same footing as the logs. */
+/** The five columns a protocol contributes; chains is scaled down so it sits on the same footing as the logs,
+ * and the unrecorded-age flag carries what the 400-day placeholder would otherwise hide. */
 function columns(sample: OddsSample): number[] {
+  const lnTvl = LN(Math.max(sample.tvl, 1));
   return [
-    LN(Math.max(sample.tvl, 1)),
+    lnTvl,
     LN(Math.max(sample.age_days ?? AGE_UNKNOWN, 30)),
-    Math.min(sample.chains, 30) / 5
+    Math.min(sample.chains, 30) / 5,
+    (lnTvl * lnTvl) / 100,
+    sample.age_days === null || sample.age_days === undefined ? 1 : 0
   ];
 }
 
 function meansOf(rows: OddsSample[]): number[] {
-  const acc = [0, 0, 0];
+  const acc = new Array(rows.length > 0 ? columns(rows[0]!).length : 5).fill(0);
   for (const row of rows) {
     const c = columns(row);
-    for (let i = 0; i < 3; i += 1) acc[i] += c[i]!;
+    for (let i = 0; i < acc.length; i += 1) acc[i] += c[i]!;
   }
   return acc.map((v) => v / Math.max(rows.length, 1));
 }
 
 const sigmoid = (z: number): number => 1 / (1 + Math.exp(-z));
 
-/** Newton-Raphson on the penalised log-likelihood: five parameters, so the Hessian is 5x5 at most. */
+/** Newton-Raphson on the penalised log-likelihood: seven parameters, so the Hessian is at most 7x7. */
 function solve(matrix: number[][], vector: number[]): number[] | null {
   const n = vector.length;
   const a = matrix.map((row, i) => [...row, vector[i]!]);
@@ -102,7 +108,7 @@ export function fitOdds(rows: OddsSample[], lambda = 1): OddsFit {
     offsets.set(key, Math.log(rate / (1 - rate)) - Math.log(base / (1 - base)));
   }
 
-  let beta = [Math.log(base / (1 - base)), 0, 0, 0, 1];
+  let beta = [Math.log(base / (1 - base)), 0, 0, 0, 0, 0, 1];
   const size = beta.length;
   for (let it = 0; it < 25; it += 1) {
     const grad = new Array(size).fill(0);
@@ -174,6 +180,7 @@ export function validateOdds(rows: OddsSample[], folds = 5, lambda = 1): OddsVal
     auc: auc(scored),
     auc_base_rate: auc(baseScored),
     accuracy: correct / Math.max(scored.length, 1),
+    brier: scored.reduce((s, v) => s + (v.p - v.y) ** 2, 0) / Math.max(scored.length, 1),
     base_rate: rows.filter((r) => r.has_token).length / Math.max(rows.length, 1)
   };
 }

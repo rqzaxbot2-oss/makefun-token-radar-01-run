@@ -243,3 +243,49 @@ export function crossValidate(rows: Sample[], folds: number, options: FitOptions
     iterations: options.iterations
   };
 }
+
+export interface ExtraChecks {
+  cohort_miss: number;
+  cohort_flat_miss: number;
+  cohort_mae: number;
+  cohort_flat_mae: number;
+  placebo_mae: number;
+  placebo_auc: number;
+}
+
+/**
+ * Two more held-out checks the page quotes beside the five-fold numbers. The cohort check fits the curve on
+ * the older half of the live protocols and scores it on the protocols first tracked more recently — the
+ * closest thing to a walk-forward a single snapshot allows — against the flat market median fitted on the
+ * same older half. The placebo shuffles the category labels deterministically and re-runs the whole
+ * cross-validation: if the offsets were noise, shuffled labels would score the same.
+ */
+export function extraChecks(rows: Sample[], options: FitOptions): ExtraChecks {
+  const byAge = [...rows].sort((a, b) => (b.age_days ?? 0) - (a.age_days ?? 0));
+  const half = Math.floor(byAge.length / 2);
+  const train = byAge.slice(0, half);
+  const test = byAge.slice(half);
+  const fit = fitCurve(train, options);
+  const flat = median(train.map((r) => r.ratio));
+  const curveErr = test.map((r) => Math.abs(LN(r.ratio) - predictLogRatio(fit, r)));
+  const flatErr = test.map((r) => Math.abs(LN(r.ratio) - LN(flat)));
+  const meanOf = (xs: number[]): number => xs.reduce((s, v) => s + v, 0) / Math.max(xs.length, 1);
+  let seed = 20261214;
+  const rnd = (): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const cats = rows.map((r) => r.category);
+  for (let i = cats.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rnd() * (i + 1));
+    const tmp = cats[i]!;
+    cats[i] = cats[j]!;
+    cats[j] = tmp;
+  }
+  const placebo = crossValidate(rows.map((r, i) => ({ ...r, category: cats[i]! })), 5, options);
+  return {
+    cohort_miss: Math.exp(median(curveErr)),
+    cohort_flat_miss: Math.exp(median(flatErr)),
+    cohort_mae: meanOf(curveErr),
+    cohort_flat_mae: meanOf(flatErr),
+    placebo_mae: placebo.curve_mae,
+    placebo_auc: placebo.auc
+  };
+}

@@ -21,7 +21,7 @@
 // volume, and a launch that the market can price. Breadth rewards TVL that lives on more than one chain.
 // Momentum is symmetric but capped, because a one-week move is a signal, not a valuation.
 
-import { crossValidate, fitCurve, predictRatio, type Fit, type Sample, type Validation } from './fit.ts';
+import { crossValidate, extraChecks, fitCurve, predictRatio, type ExtraChecks, type Fit, type Sample, type Validation } from './fit.ts';
 import { fitOdds, predictOdds, validateOdds, type OddsFit, type OddsSample, type OddsValidation } from './odds.ts';
 
 export interface SnapshotProtocol {
@@ -45,7 +45,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-3 / size curve';
+export const MODEL_VERSION = 'radar-6 / size curve + fitted odds';
 
 export const MODEL = {
   min_samples: 4,
@@ -226,6 +226,7 @@ export interface Radar {
   curve: { features: number; coefficients: number[]; means: number[]; delta: number; iterations: number; samples: number };
   validation: Validation;
   validation_alternatives: Validation[];
+  checks: ExtraChecks | null;
   bootstrap: { resamples: number; seed: number; top10_stability: number };
   sectors: SectorStat[];
   rows: BoardRow[];
@@ -764,6 +765,13 @@ export function buildRadar(snapshot: Snapshot, options: { flat?: boolean } = {})
   } catch {
     validation = crossValidate(samples, MODEL.cv_folds, { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features: 1 });
   }
+  let checks: ExtraChecks | null = null;
+  if (curveFit !== null) {
+    try {
+      const extra = extraChecks(samples, { delta: MODEL.huber_delta, iterations: MODEL.huber_iterations, features: curveFit.features });
+      if (Number.isFinite(extra.cohort_miss) && extra.cohort_miss > 0 && Number.isFinite(extra.placebo_mae)) checks = extra;
+    } catch { checks = null; }
+  }
   const { base_rate: baseRate, odds } = measureOdds(snapshot);
   // The odds are a fitted model when it beats the plain category base rate out of sample, and the base rate
   // otherwise; either way the page quotes which one it used and what its AUC was.
@@ -913,6 +921,7 @@ export function buildRadar(snapshot: Snapshot, options: { flat?: boolean } = {})
     },
     validation,
     validation_alternatives: alternatives,
+    checks,
     bootstrap: bootstrap === null
       ? { resamples: 0, seed: MODEL.bootstrap_seed, top10_stability: 0 }
       : { resamples: bootstrap.resamples, seed: bootstrap.seed, top10_stability: bootstrap.top10_stability },
@@ -970,6 +979,7 @@ export function dataScript(radar: Radar): string {
     curve: radar.curve,
     validation: radar.validation,
     validation_alternatives: radar.validation_alternatives,
+    checks: radar.checks,
     bootstrap: radar.bootstrap,
     sectors: radar.sectors.map((s) => ({
       category: s.category,

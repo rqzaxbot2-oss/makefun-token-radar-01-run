@@ -61,6 +61,23 @@
     return Math.max(1, Math.round(row.tvl_usd * row.d.sector_multiple * momentum * seasoning * breadth));
   }
 
+  // Farm economics at a $1,000 stake, from the plan's own stamps: the pro-rata a launch would pay that
+  // stake, less the plan's gas at the midpoint estimate, over the active minutes the steps name. Holding
+  // days are capital at rest, not work, so they stay out of the hourly rate; the thresholds are the board's.
+  function farmMath(r) {
+    var minutes = 0;
+    var steps = r.steps || [];
+    for (var i = 0; i < steps.length; i++) {
+      var m = /([0-9.]+)\s*minutes/.exec(steps[i]);
+      if (m) minutes += parseFloat(m[1]);
+    }
+    var hours = Math.max(minutes, 5) / 60;
+    var gas = ((r.plan_gas_low_usd || 0) + (r.plan_gas_high_usd || 0)) / 2;
+    var expected = r.pro_rata_usd || 0;
+    var perHour = (expected - gas) / hours;
+    return { hours: hours, gas: gas, expected: expected, perHour: perHour, verdict: perHour >= 25 ? 'FARM' : perHour >= 5 ? 'MARGINAL' : 'WAIT' };
+  }
+
   // ---------- masthead ----------
   (function facts() {
     var host = document.getElementById('facts');
@@ -174,6 +191,9 @@
       if (DATA.bootstrap) {
         rowsOut.push(['top ten holds in', (DATA.bootstrap.top10_stability * 100).toFixed(0) + '%', DATA.bootstrap.resamples + ' refits']);
       }
+      if (DATA.checks) {
+        rowsOut.push(['blind cohort miss', '\u00d7' + DATA.checks.cohort_miss.toFixed(1), 'flat median \u00d7' + DATA.checks.cohort_flat_miss.toFixed(1) + ', fitted on the older half']);
+      }
       for (var r2i = 0; r2i < rowsOut.length; r2i += 1) {
         list.appendChild(el('li', null, [
           el('em', { text: rowsOut[r2i][0] }),
@@ -210,6 +230,20 @@
     }
   })();
 
+  // ---------- integrity strip: the whole snapshot accounted for, checked in the page ----------
+  (function integrity() {
+    var host = document.getElementById('integrity');
+    if (!host) return;
+    var recomputed = 0, farm = 0, marginal = 0, wait = 0;
+    for (var i = 0; i < rows.length; i++) {
+      if (impliedOf(rows[i]) === rows[i].implied_value_usd) recomputed++;
+      var v = farmMath(rows[i]).verdict;
+      if (v === 'FARM') farm++; else if (v === 'MARGINAL') marginal++; else wait++;
+    }
+    host.appendChild(el('b', { text: DATA.counts.protocols + ' accounted for' }));
+    host.appendChild(document.createTextNode(': ' + rows.length + ' ranked + ' + DATA.counts.live + ' carrying a token + ' + (DATA.set_aside_total || 0) + ' set aside = ' + DATA.counts.protocols + ' \u00b7 ' + recomputed + '/' + rows.length + ' rows recompute to the dollar in this page \u00b7 farm verdicts at $1,000 staked: ' + farm + ' FARM / ' + marginal + ' MARGINAL / ' + wait + ' WAIT'));
+  })();
+
   // ---------- method: the numbers the model is, written out where a reader can check them ----------
   (function method() {
     var host = document.getElementById('method');
@@ -241,7 +275,7 @@
 
     var v = DATA.validation;
     var b = DATA.bootstrap || { resamples: 0, top10_stability: 0, seed: 0 };
-    host.appendChild(card('The checks', [
+    var checkRows = [
       ['folds', String(v.folds)],
       ['held-out AUC', v.auc.toFixed(3)],
       ['median error', (v.curve_median_error_pct * 100).toFixed(1) + '%'],
@@ -250,7 +284,13 @@
       ['variance explained', v.r2.toFixed(3)],
       ['top ten holds in', (b.top10_stability * 100).toFixed(1) + '%'],
       ['refits', b.resamples + ' (seed ' + b.seed + ')']
-    ], 'Everything here is measured out of sample on the snapshot\u2019s own live protocols; the page quotes held-out error, never training error.'));
+    ];
+    if (DATA.checks) {
+      checkRows.push(['cohort miss (blind)', '\u00d7' + DATA.checks.cohort_miss.toFixed(2)]);
+      checkRows.push(['cohort flat miss', '\u00d7' + DATA.checks.cohort_flat_miss.toFixed(2)]);
+      checkRows.push(['placebo log error', DATA.checks.placebo_mae.toFixed(3) + ' shuffled']);
+    }
+    host.appendChild(card('The checks', checkRows, 'Everything here is measured out of sample on the snapshot\u2019s own live protocols; the page quotes held-out error, never training error. Shuffling the category labels worsens the held-out log error, which is how the page knows the offsets carry signal.'));
 
     var odds = (DATA.odds || []).slice(0, 7);
     var article = el('article');
@@ -260,6 +300,7 @@
       article.appendChild(el('dl', null, [
         el('dt', { text: 'held-out AUC' }), el('dd', { text: model.auc.toFixed(3) }),
         el('dt', { text: 'accuracy' }), el('dd', { text: (model.accuracy * 100).toFixed(1) + '%' }),
+        el('dt', { text: 'Brier score' }), el('dd', { text: (model.brier === undefined ? '\u2014' : model.brier.toFixed(3)) + ' vs ' + (model.base_rate * (1 - model.base_rate)).toFixed(3) + ' base' }),
         el('dt', { text: 'base rate' }), el('dd', { text: (model.base_rate * 100).toFixed(1) + '%' }),
         el('dt', { text: 'fitted on' }), el('dd', { text: model.n + ' protocols, ' + model.folds + ' folds' })
       ]));
@@ -277,7 +318,7 @@
     }
     article.appendChild(el('p', {
       text: model
-        ? 'A logistic fit on whether a tracked protocol carries a token: log TVL, log age, chain count and the category\u2019s own rate. Each row\u2019s odds come from the fit, so two curators with different size and age no longer share one number.'
+        ? 'A logistic fit on whether a tracked protocol carries a token: log TVL and its square, log age, whether the age is unrecorded, chain count and the category\u2019s own rate. Each row\u2019s odds come from the fit, so two curators with different size and age no longer share one number.'
         : 'The share of a category\u2019s tracked protocols whose record carries a token, shrunk toward the whole-market rate of ' + (DATA.base_rate * 100).toFixed(1) + '% by n/(n+4). A base rate, not a promise about one protocol.'
     }));
     host.appendChild(article);
@@ -403,7 +444,7 @@
   /** How a category's launch rate was measured, in words, for the detail view. */
   function oddsNote(category) {
     if (DATA.odds_model) {
-      return 'logistic fit on log TVL, log age and chain count (held-out AUC ' + DATA.odds_model.auc.toFixed(3) + ')';
+      return 'logistic fit on log TVL and its square, log age, chain count and the category rate (held-out AUC ' + DATA.odds_model.auc.toFixed(3) + ')';
     }
     var key = category === null ? '(uncategorised)' : category;
     var list = DATA.odds || [];
@@ -492,6 +533,11 @@
       el('span', { class: 'u', text: 'implied value \u00b7 ' + full(r.implied_value_usd) })
     ]);
     dBody.appendChild(head);
+    var fm = farmMath(r);
+    dBody.appendChild(el('p', { class: 'verdict' }, [
+      el('b', { text: 'Farm verdict ' + fm.verdict + ' \u2014 ' }),
+      document.createTextNode('at $1,000 staked a launch would pay about $' + fm.expected.toFixed(2) + ' pro-rata; the plan\u2019s gas is $' + fm.gas.toFixed(2) + ' at the midpoint estimate over ' + (fm.hours < 1 ? Math.round(fm.hours * 60) + ' active minutes' : fm.hours.toFixed(1) + ' active hours') + ', about ' + (fm.perHour >= 0 ? '+' : '\u2212') + '$' + Math.abs(Math.round(fm.perHour)) + '/h before launch odds (FARM \u2265 $25/h, MARGINAL \u2265 $5/h).')
+    ]));
     dBody.appendChild(el('p', { class: 'lede', text: 'TVL ' + usd(r.tvl_usd) + ' on ' + r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's') + ', seven-day change ' + pct(r.change_7d) + ', record first tracked ' + (r.listed_at === null ? 'unknown' : r.listed_at) + '. The arithmetic below is the board\u2019s, repeated from the snapshot\u2019s own figures.' }));
     if (r.driver) dBody.appendChild(el('p', { class: 'driver', text: 'Why it sits here: ' + r.driver + '.' }));
 
@@ -500,7 +546,6 @@
     var steps = [
       ['TVL', usd(r.tvl_usd)],
       ['Curve multiple at this TVL \u00d7 ' + r.category + ' offset (' + mult(r.d.sector_offset) + ')', mult(r.d.sector_multiple) + '  \u2192  ' + usd(r.d.base_usd)],
-      ['Flat sector median, as a cross-check (n=' + r.d.sector_samples + ')', mult(r.d.flat_multiple)],
       ['Momentum from the 7-day move', mult(r.d.momentum_multiplier)],
       ['Seasoning, ' + age(r.d.age_days) + ' without a token', mult(r.d.seasoning_multiplier)],
       ['Chain breadth, ' + r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), mult(r.d.breadth_multiplier)],
@@ -586,7 +631,7 @@
       ]));
     }
     plan.appendChild(table2);
-    dBody.appendChild(plan);
+    dBody.insertBefore(plan, decomp);
 
     dBody.scrollTop = 0;
   }
@@ -598,8 +643,56 @@
     for (var i = 0; i < marks.length; i++) marks[i].className = '';
   }
 
+  // ---------- compare: two protocols side by side ----------
+  (function compare() {
+    var selA = document.getElementById('cmpA');
+    var selB = document.getElementById('cmpB');
+    if (!selA || !selB) return;
+    function fill(sel) {
+      for (var i = 0; i < rows.length; i++) {
+        sel.appendChild(el('option', { value: rows[i].slug, text: '#' + rows[i].rank + ' ' + rows[i].name }));
+      }
+    }
+    fill(selA);
+    fill(selB);
+    selA.addEventListener('change', renderCmp);
+    selB.addEventListener('change', renderCmp);
+  })();
+
+  function renderCmp() {
+    var host = document.getElementById('cmpBody');
+    if (!host) return;
+    var a = bySlug(document.getElementById('cmpA').value);
+    var b = bySlug(document.getElementById('cmpB').value);
+    host.textContent = '';
+    if (a === null || b === null) return;
+    var picks = [a, b];
+    for (var p = 0; p < picks.length; p++) {
+      var r = picks[p];
+      var fm = farmMath(r);
+      var col = el('div', { class: 'cmpcol' });
+      col.appendChild(el('h3', { text: '#' + r.rank + ' ' + r.name }));
+      col.appendChild(el('p', { class: 'sub', text: (r.on_watchlist ? 'On the watchlist \u00b7 ' : '') + (r.category === null ? 'uncategorised' : r.category) + ' \u00b7 ' + age(r.age_days) + ' with no token' }));
+      var lines = [
+        ['Implied value', usd(r.implied_value_usd)],
+        ['Expected \u00d7 odds', usd(r.expected_value_usd) + ' (\u00d7' + (r.launch_odds * 100).toFixed(0) + '%)'],
+        ['TVL', usd(r.tvl_usd)],
+        ['Multiple used', mult(r.d.sector_multiple) + ' (curve \u00d7 sector ' + mult(r.d.sector_offset) + ')'],
+        ['7-day change', pct(r.change_7d)],
+        ['Farm gas (whole plan)', usd(r.plan_gas_low_usd || 0) + '\u2013' + usd(r.plan_gas_high_usd || 0)],
+        ['Active time', fm.hours < 1 ? Math.round(fm.hours * 60) + ' min' : fm.hours.toFixed(1) + ' h'],
+        ['Pro-rata if it launches, $1,000', '$' + r.pro_rata_usd.toFixed(2)],
+        ['Farm verdict', fm.verdict + ' (' + (fm.perHour >= 0 ? '+' : '\u2212') + '$' + Math.abs(Math.round(fm.perHour)) + '/h)']
+      ];
+      var decomp = el('div', { class: 'decomp' });
+      for (var i = 0; i < lines.length; i++) decomp.appendChild(el('div', null, [el('span', { class: 'k', text: lines[i][0] }), el('span', { class: 'v', text: lines[i][1] })]));
+      col.appendChild(decomp);
+      host.appendChild(col);
+    }
+  }
+
   // ---------- screenshots ----------
-  (function pose() {
+  function pose() {
     var shot = new URLSearchParams(location.search).get('shot');
     if (shot === 'detail') {
       // The cover's detail view shows a protocol whose sector has enough live peers to draw the scatter.
@@ -611,12 +704,21 @@
       open(pick === null && rows.length ? rows[0].slug : pick);
       document.getElementById('q').value = '';
     } else if (shot === 'filtered') {
-      state.belowOnly = true;
-      document.getElementById('belowOnly').checked = true;
-      state.sort = 'change';
-      document.getElementById('sort').value = 'change';
+      state.category = 'Lending';
+      var catSel = document.getElementById('category');
+      if (catSel) catSel.value = 'Lending';
+      render();
+    } else if (shot === 'compare') {
+      var byEv = rows.slice().sort(function (x, y) { return y.expected_value_usd - x.expected_value_usd; });
+      var selA = document.getElementById('cmpA');
+      var selB = document.getElementById('cmpB');
+      if (selA && rows.length) selA.value = rows[0].slug;
+      if (selB && byEv.length) selB.value = byEv[0].slug;
+      renderCmp();
+      var cmpEl = document.getElementById('compare');
+      if (cmpEl) cmpEl.scrollIntoView();
     }
-  })();
+  }
 
   document.getElementById('footnote').textContent = rows.length + ' protocols whose record carries no token, ranked by implied value; the watchlist floor marks the snapshot\u2019s own shortlist.';
   document.getElementById('asOf').textContent = DATA.as_of;
@@ -642,4 +744,6 @@
   })();
 
   render();
+  pose();
+  window.__shotReady = true;
 })();

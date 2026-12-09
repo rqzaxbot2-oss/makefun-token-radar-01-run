@@ -42,17 +42,12 @@
     <main id="board" tabindex="-1">
       <section class="hero" id="hero" aria-label="The radar in four figures and one chart">
         <div class="kpis" id="kpis"></div>
+        <p class="integrity" id="integrity"></p>
         <figure class="evidence" id="evidence" aria-label="How the model holds up out of sample">
           <figcaption>How the model holds up</figcaption>
           <div id="evbody"></div>
         </figure>
-        <figure class="sectorbar">
-          <figcaption>Sector multiples measured in this snapshot</figcaption>
-          <div id="bars"></div>
-        </figure>
       </section>
-
-      <section class="method" id="method" aria-label="The method behind the numbers"></section>
 
       <div class="toolbar">
         <div class="field search">
@@ -103,6 +98,23 @@
         <span id="footnote"></span>
         <span>Snapshot <span id="asOf"></span> · model <span id="modelVersion"></span></span>
       </footer>
+
+      <section class="method" id="method" aria-label="The method behind the numbers"></section>
+
+      <figure class="sectorbar">
+        <figcaption>Sector multiples measured in this snapshot</figcaption>
+        <div id="bars"></div>
+      </figure>
+
+      <section class="compare" id="compare" aria-label="Compare two protocols">
+        <h2>Compare two protocols</h2>
+        <p class="lede">Any two ranked protocols side by side: the implied value, the odds behind the expected value, and the farm plan's cost and time. The cover's choice puts the board's number one by implied value against its number one by expected value.</p>
+        <div class="cmpcontrols">
+          <label>Protocol A <select id="cmpA"></select></label>
+          <label>Protocol B <select id="cmpB"></select></label>
+        </div>
+        <div class="cmpbody" id="cmpBody"></div>
+      </section>
 
       <section class="aside" id="aside" hidden>
         <h2>Set aside: records with no token that are not a launch</h2>

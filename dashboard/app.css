@@ -110,23 +110,34 @@ h1 { margin: 0; font-size: var(--t-5); line-height: 1; }
 .method .oddrow span:first-child { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .method .oddrow span:nth-child(2) { color: var(--dim); text-align: right; }
 .method .oddrow span:last-child { color: var(--watch); text-align: right; }
-.hero { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.96fr) minmax(0, 1.02fr); gap: 12px; margin-bottom: 16px; }
-.evidence { margin: 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #12222f, #0c1622); }
+.hero { margin-bottom: 10px; }
+.evidence { margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #12222f, #0c1622); }
 .evidence figcaption { font: 600 var(--t-1)/1.2 var(--font-mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--dim); margin-bottom: 8px; }
 .evidence .big { display: flex; align-items: baseline; gap: 8px; }
-.evidence .big b { font: 600 30px/1 var(--font-mono); color: var(--accent); }
+.evidence .big b { font: 600 21px/1 var(--font-mono); color: var(--accent); }
 .evidence .big span { color: var(--dim); font-size: var(--t-1); }
-.evidence ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 3px; }
-.evidence li { color: var(--text); font: 400 var(--t-1)/1.45 var(--font-mono); display: flex; justify-content: space-between; gap: 8px; }
+.evidence ul { list-style: none; margin: 5px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 3px 20px; }
+.evidence li { color: var(--text); font: 400 var(--t-1)/1.45 var(--font-mono); display: flex; gap: 6px; align-items: baseline; }
 .evidence li em { color: var(--dim); font-style: normal; }
 .evidence li b { font-weight: 600; color: var(--watch); }
-.kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .kpi { display: flex; flex-direction: column; gap: 3px; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #101c2c, #0b1521); }
-.kpi .kv { font: 600 26px/1 var(--font-mono); color: var(--text); letter-spacing: -0.01em; }
+.kpi .kv { font: 600 22px/1 var(--font-mono); color: var(--text); letter-spacing: -0.01em; }
 .kpi .kl { font: 600 var(--t-1)/1.2 var(--font-mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent); }
 .kpi .kn { color: var(--dim); font-size: var(--t-1); line-height: 1.4; }
-.sectorbar { margin: 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #101c2c, #0b1521); }
+.sectorbar { margin: 0 0 16px; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #101c2c, #0b1521); }
 .sectorbar figcaption { font: 600 var(--t-1)/1.2 var(--font-mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--dim); margin-bottom: 8px; }
+.integrity { margin: 8px 2px 0; font: 400 var(--t-1)/1.5 var(--font-mono); color: var(--dim); }
+.integrity b { color: var(--accent); font-weight: 600; }
+.verdict { margin: 10px 0 0; padding: 9px 11px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--r-2); font: 400 var(--t-1)/1.5 var(--font-mono); color: var(--text); }
+.verdict b { color: var(--accent); }
+.compare { margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-2); background: linear-gradient(180deg, #0f1d29, #0b1520); }
+.compare h2 { margin: 0 0 6px; font-size: 17px; }
+.cmpcontrols { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 10px 0 12px; font: 400 var(--t-1)/1.4 var(--font-mono); color: var(--dim); }
+.cmpcontrols select { max-width: 320px; }
+.cmpbody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.cmpcol h3 { margin: 0 0 4px; font-size: 16px; }
+.cmpcol .sub { color: var(--dim); font: 400 var(--t-1)/1.5 var(--font-mono); margin: 0 0 8px; }
 .barrow { display: grid; grid-template-columns: 118px minmax(0, 1fr) 44px; gap: 8px; align-items: center; padding: 2px 0; font: 400 var(--t-1)/1.5 var(--font-mono); }
 .barrow .bl { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .barrow .bt { height: 7px; border-radius: 4px; background: #16232f; overflow: hidden; }
